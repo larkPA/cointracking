@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tracking đầu tư</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.1.3/lightweight-charts.standalone.production.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 <style>
 :root{
   --bg:#f4f5f2; --panel:#ffffff; --line:#dcdfd8; --text:#1c2420; --muted:#6a756e;
@@ -516,7 +516,16 @@ $('sCopy').onclick=async()=>{
   catch(e){$('sMsg').textContent='Không chép được, hãy mở console để lấy nội dung.';console.log(txt)}
 };
 
-loadSettings();renderControls();render();
+function boot(){loadSettings();renderControls();render()}
+if(window.LightweightCharts)boot();
+else{
+  // jsDelivr không tải được: thử unpkg
+  const sc=document.createElement('script');
+  sc.src='https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js';
+  sc.onload=boot;
+  sc.onerror=()=>{boot();$('status').textContent='Không tải được thư viện biểu đồ, kiểm tra mạng hoặc tắt trình chặn quảng cáo'};
+  document.head.appendChild(sc);
+}
 </script>
 </body>
 </html>
