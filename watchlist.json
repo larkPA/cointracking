@@ -1,9 +1,0 @@
-[
-  {"cat": "gold",  "sym": "XAUUSD"},
-  {"cat": "forex", "sym": "EURUSD"},
-  {"cat": "forex", "sym": "USDJPY"},
-  {"cat": "us",    "sym": "NVDA"},
-  {"cat": "vn",    "sym": "FPT"},
-  {"cat": "vn",    "sym": "VCB"},
-  {"cat": "vn",    "sym": "VNINDEX"}
-]
