@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracking đầu tư</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.1.3/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{
+  --bg:#f4f5f2; --panel:#ffffff; --line:#dcdfd8; --text:#1c2420; --muted:#6a756e;
+  --accent:#0f766e; --up:#0f9d68; --down:#d6453d; --ema1:#e0653a; --ema2:#2f6fdb;
+  --chartbg:#ffffff; --grid:#eceee9; color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#14181a;--panel:#1b2124;--line:#2c3539;--text:#e6ebe8;--muted:#8d9a94;
+    --accent:#3fc1b0;--up:#2bbf86;--down:#ef6a61;--ema1:#ff8a5c;--ema2:#6ea2ff;--chartbg:#1b2124;--grid:#242c30;color-scheme:dark}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+h1{font-size:17px;margin:0;font-weight:700;letter-spacing:-.01em}
+h2{font-size:14px;margin:0 0 8px}
+.group{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.group>label{color:var(--muted);font-size:12px;margin-right:4px}
+button,select,input{font:inherit;color:var(--text)}
+.chip{border:1px solid var(--line);background:var(--panel);padding:5px 10px;border-radius:6px;cursor:pointer}
+.chip:hover{border-color:var(--accent)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+@media (prefers-color-scheme:dark){.chip.on,.primary{color:#0b1412}}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+input[type=number]{width:62px}
+.addbar{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);align-items:center}
+.addbar input[type=text]{width:170px}
+.hint{color:var(--muted);font-size:12px}
+.primary{background:var(--accent);border:0;color:#fff;padding:6px 14px;border-radius:6px;cursor:pointer;font-weight:600}
+details.set{padding:8px 16px;border-bottom:1px solid var(--line)}
+details.set summary{cursor:pointer;color:var(--muted)}
+.setgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;padding:10px 0}
+.setgrid label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.setgrid input,.setgrid select{width:100%}
+main{display:grid;gap:12px;padding:16px;grid-template-columns:repeat(var(--cols,2),minmax(0,1fr))}
+@media (max-width:860px){main{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden;min-width:0}
+.card-h{display:flex;align-items:baseline;gap:10px;padding:10px 12px 0}
+.name{font-weight:700;font-size:15px}
+.sub{color:var(--muted);font-size:12px}
+.price{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
+.chg{font-variant-numeric:tabular-nums;font-size:12px}
+.up{color:var(--up)}.down{color:var(--down)}
+.rm{border:0;background:none;color:var(--muted);cursor:pointer;font-size:16px;padding:0 2px}
+.rm:hover{color:var(--down)}
+.chart{height:340px;position:relative}
+.msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:16px;font-size:13px}
+.legend{display:flex;gap:12px;padding:0 12px 6px;font-size:12px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:3px;vertical-align:middle;margin-right:4px}
+.empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:48px 0}
+#status{color:var(--muted);font-size:12px;margin-left:auto}
+.hide{display:none!important}
+#fundWrap{padding:16px;display:grid;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:6px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:500;font-size:12px}
+tr.pick{cursor:pointer}
+tr.pick:hover td{background:var(--grid)}
+tr.sel td{background:var(--grid)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:860px){.two{grid-template-columns:1fr}}
+#fh{height:300px}
+.add{border:1px solid var(--line);background:none;border-radius:4px;cursor:pointer;color:var(--accent);padding:0 6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tracking đầu tư</h1>
+  <div class="group" id="cats"></div>
+  <div class="group" id="tfs"></div>
+  <div class="group" id="emaG">
+    <label>EMA</label>
+    <input type="number" id="e1" min="2" max="500" title="EMA ngắn">
+    <input type="number" id="e2" min="2" max="500" title="EMA dài">
+  </div>
+  <div class="group">
+    <label>Cột</label>
+    <select id="cols"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+    <button class="chip" id="auto">Tự làm mới: tắt</button>
+    <button class="chip" id="reload">Tải lại</button>
+  </div>
+  <span id="status"></span>
+</header>
+
+<details class="set">
+  <summary>Cài đặt nguồn dữ liệu</summary>
+  <div class="setgrid">
+    <label>OANDA token (forex, vàng)
+      <input type="password" id="sTok" placeholder="Để trống thì dùng Yahoo" autocomplete="off"></label>
+    <label>Môi trường OANDA
+      <select id="sEnv"><option value="practice">Practice (demo)</option><option value="live">Live</option></select></label>
+    <label>Thư mục data của collector
+      <input type="text" id="sBase" placeholder="data/"></label>
+    <label>Proxy CORS riêng (tuỳ chọn)
+      <input type="text" id="sProxy" placeholder="https://worker.example.workers.dev/?url="></label>
+  </div>
+  <div class="group">
+    <button class="primary" id="sSave" type="button">Lưu cài đặt</button>
+    <button class="chip" id="sCopy" type="button">Sao chép watchlist.json cho collector</button>
+    <span class="hint" id="sMsg"></span>
+  </div>
+</details>
+
+<form class="addbar" id="add">
+  <select id="addCat" aria-label="Loại tài sản">
+    <option value="crypto">Crypto</option>
+    <option value="forex">Forex</option>
+    <option value="gold">Vàng / hàng hoá</option>
+    <option value="us">Cổ phiếu Mỹ / quốc tế</option>
+    <option value="vn">Cổ phiếu VN</option>
+  </select>
+  <select id="addEx" aria-label="Sàn"><option value="binance">Binance</option><option value="okx">OKX</option></select>
+  <select id="addMk" aria-label="Thị trường"><option value="spot">Spot</option><option value="perp">Futures</option></select>
+  <input type="text" id="addSym" required aria-label="Mã">
+  <button class="primary" type="submit">Thêm</button>
+  <span class="hint" id="hint"></span>
+</form>
+
+<main id="grid"></main>
+
+<section id="fundWrap" class="hide">
+  <div class="panel">
+    <h2>Funding các coin trong danh sách</h2>
+    <table id="fTable"></table>
+    <div class="hint" style="margin-top:6px">Funding dương: long trả short. APR = funding × số lần/ngày × 365. Bấm một dòng để xem lịch sử.</div>
+  </div>
+  <div class="panel">
+    <h2 id="fhTitle">Lịch sử funding</h2>
+    <div id="fh"></div>
+    <div class="legend"><span><i style="background:var(--ema2)"></i>Binance (cột)</span><span><i style="background:var(--ema1)"></i>OKX (đường)</span><span>đơn vị %</span></div>
+  </div>
+  <div class="two">
+    <div class="panel"><h2>Funding cao nhất, Binance USDT-M</h2><table id="fTop"></table></div>
+    <div class="panel"><h2>Funding thấp nhất, Binance USDT-M</h2><table id="fBot"></table></div>
+  </div>
+</section>
+
+<script>
+/* ---------- cấu hình ---------- */
+const CATS = {
+  crypto:{label:'Crypto', ph:'BTCUSDT hoặc BTC', hint:'Chọn sàn và Spot/Futures. Gõ BTC thì tự thành BTCUSDT'},
+  forex: {label:'Forex',  ph:'EURUSD', hint:'Cặp 6 chữ cái: EURUSD, USDJPY, GBPUSD, USDVND…'},
+  gold:  {label:'Vàng/HH',ph:'XAUUSD', hint:'XAUUSD (vàng), XAGUSD (bạc). Dầu: CL=F, qua Yahoo'},
+  us:    {label:'CP Mỹ',  ph:'AAPL', hint:'Mã Yahoo: AAPL, NVDA, TSLA, ^GSPC, 7203.T…'},
+  vn:    {label:'CP VN',  ph:'FPT', hint:'HOSE/HNX/UPCoM: FPT, VNM, VCB, HPG… Chỉ số: VNINDEX, VN30'}
+};
+const TFS = [{k:'1m',l:'1m'},{k:'5m',l:'5m'},{k:'15m',l:'15m'},{k:'30m',l:'30m'},{k:'1h',l:'1h'},
+  {k:'4h',l:'4h'},{k:'1d',l:'1D'},{k:'1w',l:'1W'},{k:'1M',l:'1M'}];
+const DEFAULT_ITEMS = [
+  {cat:'crypto',sym:'BTCUSDT',ex:'binance',mk:'spot'},
+  {cat:'crypto',sym:'BTCUSDT',ex:'binance',mk:'perp'},
+  {cat:'crypto',sym:'BTCUSDT',ex:'okx',mk:'perp'},
+  {cat:'crypto',sym:'ETHUSDT',ex:'binance',mk:'perp'},
+  {cat:'crypto',sym:'SOLUSDT',ex:'okx',mk:'spot'},
+  {cat:'gold',sym:'XAUUSD'},{cat:'forex',sym:'EURUSD'},{cat:'forex',sym:'USDJPY'},
+  {cat:'us',sym:'NVDA'},{cat:'vn',sym:'FPT'},{cat:'vn',sym:'VCB'}
+];
+const BS='https://api.binance.com', BS2='https://data-api.binance.vision', BF='https://fapi.binance.com', OK='https://www.okx.com';
+const VNIDX=new Set(['VNINDEX','VN30','HNXINDEX','HNX30','UPCOMINDEX']);
+
+/* ---------- state ---------- */
+const store = {
+  get(k,d){try{const v=localStorage.getItem('trk_'+k);return v?JSON.parse(v):d}catch(e){return d}},
+  set(k,v){try{localStorage.setItem('trk_'+k,JSON.stringify(v))}catch(e){}}
+};
+const S = {
+  items: store.get('items2', DEFAULT_ITEMS),
+  cat: store.get('cat','all'), tf: store.get('tf','4h'),
+  e1: store.get('e1',20), e2: store.get('e2',200), cols: store.get('cols',2),
+  tok: store.get('tok',''), env: store.get('env','practice'),
+  base: store.get('base','data/'), proxy: store.get('proxy',''), auto:false
+};
+const $ = id => document.getElementById(id);
+let charts = new Map(), timer=null, runId=0, fhChart=null, fSel=null;
+
+/* ---------- tiện ích ---------- */
+const TZ = -new Date().getTimezoneOffset()*60;
+const isDaily = tf => ['1d','1w','1M'].includes(tf);
+const tmap = (t,tf) => isDaily(tf) ? new Date((t+TZ)*1000).toISOString().slice(0,10) : t+TZ;
+function aggregate(c,secs){
+  const out=[];let cur=null;
+  for(const x of c){const b=Math.floor(x.t/secs)*secs;
+    if(!cur||cur.t!==b){if(cur)out.push(cur);cur={t:b,o:x.o,h:x.h,l:x.l,c:x.c}}
+    else{cur.h=Math.max(cur.h,x.h);cur.l=Math.min(cur.l,x.l);cur.c=x.c}}
+  if(cur)out.push(cur);return out;
+}
+function ema(vals,n){
+  const k=2/(n+1),out=[];let e=null,sum=0;
+  for(let i=0;i<vals.length;i++){
+    if(i<n-1){sum+=vals[i];continue}
+    if(i===n-1){sum+=vals[i];e=sum/n}else e=vals[i]*k+e*(1-k);
+    out.push({i,v:e});
+  }
+  return out;
+}
+async function getJSON(url,proxy,headers){
+  const tries=[url];
+  if(proxy){
+    if(S.proxy) tries.unshift(S.proxy+encodeURIComponent(url));
+    tries.push('https://corsproxy.io/?url='+encodeURIComponent(url),'https://api.allorigins.win/raw?url='+encodeURIComponent(url));
+  }
+  let err;
+  for(const u of tries){
+    try{const r=await fetch(u,headers?{headers}:undefined);if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
+    catch(e){err=e}
+  }
+  throw err;
+}
+const fmt=v=>v>=1000?v.toLocaleString('en-US',{maximumFractionDigits:2}):v>=1?(+v.toFixed(4)).toString():v.toPrecision(4);
+const hhmm=t=>new Date(t).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
+const canon=s=>s.toUpperCase().replace(/=X$/,'').replace(/[^A-Z0-9]/g,'');
+function canonCrypto(s){
+  let x=s.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(!/(USDT|USDC)$/.test(x)) x+='USDT';
+  return x;
+}
+function okInst(sym,mk){
+  const q=sym.endsWith('USDC')?'USDC':'USDT', b=sym.slice(0,-q.length);
+  return mk==='perp'?`${b}-${q}-SWAP`:`${b}-${q}`;
+}
+const ysym=it=>{
+  const s=it.sym.trim().toUpperCase();
+  if(it.cat==='forex'||it.cat==='gold'){
+    const c=canon(s);
+    if(c==='XAUUSD')return'GC=F'; if(c==='XAGUSD')return'SI=F';
+    return /^[A-Z]{6}$/.test(c)?c+'=X':s;
+  }
+  return s;
+};
+const itemKey=it=>it.cat==='crypto'?`crypto_${it.ex}_${it.mk}_${canonCrypto(it.sym)}`:`${it.cat}_${canon(it.sym)}`;
+function title(it){
+  if(it.cat==='crypto')return canonCrypto(it.sym);
+  return it.cat==='vn'||it.cat==='us'?it.sym.toUpperCase():canon(it.sym);
+}
+function subLabel(it){
+  if(it.cat==='crypto')return (it.ex==='okx'?'OKX':'Binance')+' '+(it.mk==='perp'?'Futures':'Spot');
+  return CATS[it.cat].label;
+}
+
+/* ---------- nguồn dữ liệu ---------- */
+const P = {
+  async binance(it,tf){
+    const sym=canonCrypto(it.sym), q=`symbol=${sym}&interval=${tf}&limit=1000`;
+    let d;
+    if(it.mk==='perp') d=await getJSON(`${BF}/fapi/v1/klines?${q}`);
+    else{try{d=await getJSON(`${BS}/api/v3/klines?${q}`)}catch(e){d=await getJSON(`${BS2}/api/v3/klines?${q}`)}}
+    return d.map(k=>({t:Math.floor(k[0]/1000),o:+k[1],h:+k[2],l:+k[3],c:+k[4]}));
+  },
+  async okx(it,tf){
+    const bar={'1m':'1m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','4h':'4H','1d':'1Dutc','1w':'1Wutc','1M':'1Mutc'}[tf];
+    const inst=okInst(canonCrypto(it.sym),it.mk);
+    let out=[],after='';
+    for(let p=0;p<3;p++){
+      const d=await getJSON(`${OK}/api/v5/market/candles?instId=${inst}&bar=${bar}&limit=300${after}`);
+      if(d.code&&d.code!=='0')throw new Error(d.msg||'OKX lỗi');
+      const rows=d.data||[];
+      rows.forEach(r=>out.push({t:Math.floor(+r[0]/1000),o:+r[1],h:+r[2],l:+r[3],c:+r[4]}));
+      if(rows.length<300)break;
+      after='&after='+rows[rows.length-1][0];
+    }
+    if(!out.length)throw new Error('Không có dữ liệu cho '+inst);
+    return out;
+  },
+  async oanda(it,tf){
+    const g={'1m':'M1','5m':'M5','15m':'M15','30m':'M30','1h':'H1','4h':'H4','1d':'D','1w':'W','1M':'M'}[tf];
+    const c=canon(it.sym);
+    if(!/^[A-Z]{6}$/.test(c))throw new Error('OANDA cần cặp 6 chữ cái');
+    const host=S.env==='live'?'api-fxtrade.oanda.com':'api-fxpractice.oanda.com';
+    const d=await getJSON(`https://${host}/v3/instruments/${c.slice(0,3)}_${c.slice(3)}/candles?granularity=${g}&count=1500&price=M`,false,{Authorization:'Bearer '+S.tok});
+    return d.candles.map(k=>({t:Date.parse(k.time.slice(0,19)+'Z')/1000,o:+k.mid.o,h:+k.mid.h,l:+k.mid.l,c:+k.mid.c}));
+  },
+  async yahoo(it,tf){
+    const map={'1m':['1m','7d'],'5m':['5m','60d'],'15m':['15m','60d'],'30m':['30m','60d'],
+      '1h':['60m','730d'],'4h':['60m','730d'],'1d':['1d','10y'],'1w':['1wk','20y'],'1M':['1mo','max']};
+    const [iv,rg]=map[tf];
+    const d=await getJSON(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ysym(it))}?interval=${iv}&range=${rg}`,true);
+    const r=d.chart&&d.chart.result&&d.chart.result[0];
+    if(!r)throw new Error('Yahoo không có mã này');
+    const q=r.indicators.quote[0],out=[];
+    r.timestamp.forEach((t,i)=>{if(q.close[i]!=null&&q.open[i]!=null)out.push({t,o:q.open[i],h:q.high[i],l:q.low[i],c:q.close[i]})});
+    return tf==='4h'?aggregate(out,14400):out;
+  },
+  async dnse(it,tf){
+    const res={'1m':'1','5m':'5','15m':'15','30m':'30','1h':'1H','4h':'1H','1d':'1D','1w':'1W'}[tf];
+    if(!res)throw new Error('DNSE không có khung '+tf);
+    const sym=it.sym.trim().toUpperCase(), to=Math.floor(Date.now()/1000);
+    const span={'1m':5,'5m':30,'15m':60,'30m':90,'1h':90,'4h':90,'1d':3650,'1w':7300}[tf]*86400;
+    const typ=VNIDX.has(sym)?'index':'stock';
+    const d=await getJSON(`https://services.entrade.com.vn/chart-api/v2/ohlcs/${typ}?from=${to-span}&to=${to}&symbol=${sym}&resolution=${res}`,true);
+    if(!d.t||!d.t.length)throw new Error('DNSE không có dữ liệu '+sym);
+    const out=d.t.map((t,i)=>({t:+t,o:+d.o[i],h:+d.h[i],l:+d.l[i],c:+d.c[i]}));
+    return tf==='4h'?aggregate(out,14400):out;
+  },
+  async vndirect(it,tf){
+    const map={'1m':'1','5m':'5','15m':'15','30m':'30','1h':'60','4h':'60','1d':'D','1w':'W','1M':'M'};
+    const sym=it.sym.trim().toUpperCase(), to=Math.floor(Date.now()/1000);
+    const span={'1m':5,'5m':30,'15m':60,'30m':120,'1h':400,'4h':900,'1d':3650,'1w':7300,'1M':9000}[tf]*86400;
+    const d=await getJSON(`https://dchart-api.vndirect.com.vn/dchart/history?resolution=${map[tf]}&symbol=${sym}&from=${to-span}&to=${to}`,true);
+    if(d.s!=='ok'||!d.t)throw new Error('VNDirect không có dữ liệu '+sym);
+    const out=d.t.map((t,i)=>({t,o:d.o[i],h:d.h[i],l:d.l[i],c:d.c[i]}));
+    return tf==='4h'?aggregate(out,14400):out;
+  }
+};
+
+async function fromCollector(it,tf){
+  if(!S.base||location.protocol==='file:')return null;
+  try{
+    const r=await fetch(`${S.base}${itemKey(it)}_${tf}.json?_=${Date.now()}`);
+    if(!r.ok)return null;
+    const j=await r.json();
+    if(!j.candles||j.candles.length<2)return null;
+    return {data:j.candles.map(k=>({t:k[0],o:k[1],h:k[2],l:k[3],c:k[4]})),src:'collector '+hhmm(j.updated)};
+  }catch(e){return null}
+}
+
+async function fetchCandles(it,tf){
+  if(it.cat==='crypto')return {data:await P[it.ex==='okx'?'okx':'binance'](it,tf),src:''};
+  const c=await fromCollector(it,tf);
+  if(c)return c;
+  if(it.cat==='vn'){
+    try{return {data:await P.dnse(it,tf),src:'DNSE'}}
+    catch(e){return {data:await P.vndirect(it,tf),src:'VNDirect'}}
+  }
+  if((it.cat==='forex'||it.cat==='gold')&&S.tok){
+    try{return {data:await P.oanda(it,tf),src:'OANDA'}}catch(e){}
+  }
+  return {data:await P.yahoo(it,tf),src:'Yahoo'};
+}
+
+/* ---------- giao diện chung ---------- */
+const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+function renderControls(){
+  $('cats').innerHTML=[['all','Tất cả'],...Object.entries(CATS).map(([k,v])=>[k,v.label]),['funding','Funding']]
+    .map(([k,l])=>`<button class="chip ${S.cat===k?'on':''}" data-cat="${k}">${l}</button>`).join('');
+  $('tfs').innerHTML=TFS.map(t=>`<button class="chip ${S.tf===t.k?'on':''}" data-tf="${t.k}">${t.l}</button>`).join('');
+  $('e1').value=S.e1;$('e2').value=S.e2;$('cols').value=S.cols;
+  document.documentElement.style.setProperty('--cols',S.cols);
+  const f=S.cat==='funding';
+  ['tfs','emaG'].forEach(id=>$(id).classList.toggle('hide',f));
+  $('grid').classList.toggle('hide',f);$('fundWrap').classList.toggle('hide',!f);
+  updateAdd();
+}
+function updateAdd(){
+  const cat=$('addCat').value, c=CATS[cat];
+  $('addEx').classList.toggle('hide',cat!=='crypto');$('addMk').classList.toggle('hide',cat!=='crypto');
+  $('addSym').placeholder='Mã, ví dụ '+c.ph;$('hint').textContent=c.hint;
+}
+function loadSettings(){
+  $('sTok').value=S.tok;$('sEnv').value=S.env;$('sBase').value=S.base;$('sProxy').value=S.proxy;
+}
+
+async function render(){
+  if(S.cat==='funding'){loadFunding();return}
+  const my=++runId;
+  charts.forEach(c=>c.remove());charts.clear();
+  const grid=$('grid');grid.innerHTML='';
+  const items=S.items.map((it,idx)=>({...it,idx})).filter(it=>S.cat==='all'||it.cat===S.cat);
+  if(!items.length){grid.innerHTML='<div class="empty">Chưa có mã nào. Thêm ở ô phía trên.</div>';return}
+  let done=0,bad=0;
+  items.forEach(it=>{
+    const card=document.createElement('section');card.className='card';
+    card.innerHTML=`<div class="card-h"><span class="name">${title(it)}</span><span class="sub"></span>
+      <span class="price"></span><span class="chg"></span><button class="rm" title="Xoá" aria-label="Xoá ${title(it)}">×</button></div>
+      <div class="legend"><span><i style="background:var(--ema1)"></i>EMA${S.e1}</span><span><i style="background:var(--ema2)"></i>EMA${S.e2}</span></div>
+      <div class="chart"><div class="msg">Đang tải…</div></div>`;
+    card.querySelector('.sub').textContent=subLabel(it)+' · '+TFS.find(t=>t.k===S.tf).l;
+    card.querySelector('.rm').onclick=()=>{S.items.splice(it.idx,1);store.set('items2',S.items);render()};
+    grid.appendChild(card);
+    loadChart(it,card,my).then(ok=>{
+      done++;if(!ok)bad++;
+      if(my===runId&&done===items.length)$('status').textContent='Cập nhật '+hhmm(Date.now())+(bad?` · ${bad} mã lỗi`:'');
+    });
+  });
+}
+
+async function loadChart(it,card,my){
+  const box=card.querySelector('.chart');
+  try{
+    const res=await fetchCandles(it,S.tf);
+    if(my!==runId)return false;
+    const seen=new Set(),data=res.data.sort((a,b)=>a.t-b.t).filter(x=>{const k=tmap(x.t,S.tf);if(seen.has(k))return false;seen.add(k);return true});
+    if(data.length<2)throw new Error('Không có dữ liệu');
+    box.innerHTML='';
+    const chart=LightweightCharts.createChart(box,{
+      width:box.clientWidth,height:box.clientHeight,
+      layout:{background:{color:cssv('--chartbg')},textColor:cssv('--muted')},
+      grid:{vertLines:{color:cssv('--grid')},horzLines:{color:cssv('--grid')}},
+      rightPriceScale:{borderColor:cssv('--line')},
+      timeScale:{borderColor:cssv('--line'),timeVisible:!isDaily(S.tf),secondsVisible:false}
+    });
+    const cs=chart.addCandlestickSeries({upColor:cssv('--up'),downColor:cssv('--down'),borderVisible:false,wickUpColor:cssv('--up'),wickDownColor:cssv('--down')});
+    cs.setData(data.map(x=>({time:tmap(x.t,S.tf),open:x.o,high:x.h,low:x.l,close:x.c})));
+    const closes=data.map(x=>x.c);
+    [[S.e1,'--ema1'],[S.e2,'--ema2']].forEach(([n,col])=>{
+      const s=chart.addLineSeries({color:cssv(col),lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
+      s.setData(ema(closes,n).map(p=>({time:tmap(data[p.i].t,S.tf),value:p.v})));
+    });
+    const n=data.length;chart.timeScale().setVisibleLogicalRange({from:Math.max(0,n-120),to:n+3});
+    const last=data[n-1].c,pc=(last/data[n-2].c-1)*100;
+    card.querySelector('.price').textContent=fmt(last);
+    const ch=card.querySelector('.chg');ch.textContent=(pc>=0?'+':'')+pc.toFixed(2)+'%';ch.className='chg '+(pc>=0?'up':'down');
+    if(res.src)card.querySelector('.sub').textContent+=' · '+res.src;
+    new ResizeObserver(()=>chart.applyOptions({width:box.clientWidth})).observe(box);
+    charts.set(it.idx,chart);
+    return true;
+  }catch(e){
+    if(my===runId)box.innerHTML='<div class="msg"></div>',box.firstChild.textContent='Không tải được dữ liệu. '+String(e.message||e);
+    return false;
+  }
+}
+
+/* ---------- tab Funding ---------- */
+const pct=(v,d=4)=>(v*100).toFixed(d)+'%';
+const cd=ms=>{const m=Math.max(0,Math.round((ms-Date.now())/60000));return Math.floor(m/60)+'h'+String(m%60).padStart(2,'0')};
+function rateCell(r,int){
+  if(r==null||isNaN(r))return '<td>–</td>';
+  const apr=r*(24/int)*365*100;
+  return `<td class="${r>=0?'up':'down'}">${pct(r)} <span class="sub">${apr.toFixed(1)}%/năm</span></td>`;
+}
+async function loadFunding(){
+  const my=++runId;
+  $('fTable').innerHTML='<tr><td>Đang tải…</td></tr>';
+  const syms=[...new Set(S.items.filter(i=>i.cat==='crypto').map(i=>canonCrypto(i.sym)))];
+  let bAll=[],bInfo=[];
+  try{bAll=await getJSON(`${BF}/fapi/v1/premiumIndex`)}catch(e){}
+  try{bInfo=await getJSON(`${BF}/fapi/v1/fundingInfo`)}catch(e){}
+  const okx=await Promise.all(syms.map(s=>getJSON(`${OK}/api/v5/public/funding-rate?instId=${okInst(s,'perp')}`).then(r=>r.data&&r.data[0]).catch(()=>null)));
+  if(my!==runId)return;
+  const bm=new Map(bAll.map(x=>[x.symbol,x])),im=new Map(bInfo.map(x=>[x.symbol,+x.fundingIntervalHours||8]));
+  let h='<tr><th>Coin</th><th>Binance</th><th>OKX</th><th>Chênh (bps)</th><th>Kỳ tới</th><th>Mark</th></tr>';
+  if(!syms.length)h+='<tr><td colspan="6">Chưa có coin crypto nào trong danh sách.</td></tr>';
+  syms.forEach((s,i)=>{
+    const b=bm.get(s),o=okx[i];
+    const br=b?+b.lastFundingRate:null,bi=im.get(s)||8;
+    const or=o?+o.fundingRate:null,oi=o?(+o.nextFundingTime-+o.fundingTime)/3.6e6||8:8;
+    const sp=br!=null&&or!=null?((br-or)*1e4).toFixed(2):'–';
+    const nx=b?+b.nextFundingTime:(o?+o.fundingTime:0);
+    h+=`<tr class="pick ${fSel===s?'sel':''}" data-s="${s}"><td><b>${s}</b></td>${rateCell(br,bi)}${rateCell(or,oi)}<td>${sp}</td><td>${nx?cd(nx):'–'}</td><td>${b?fmt(+b.markPrice):'–'}</td></tr>`;
+  });
+  $('fTable').innerHTML=h;
+  const usdt=bAll.filter(x=>/USDT$/.test(x.symbol)).map(x=>({s:x.symbol,r:+x.lastFundingRate,i:im.get(x.symbol)||8,n:+x.nextFundingTime}));
+  usdt.sort((a,b)=>b.r-a.r);
+  const rows=a=>'<tr><th>Cặp</th><th>Funding</th><th>Kỳ tới</th><th></th></tr>'+a.map(x=>
+    `<tr class="pick" data-s="${x.s}"><td>${x.s}</td>${rateCell(x.r,x.i)}<td>${cd(x.n)}</td><td><button class="add" data-add="${x.s}" title="Thêm Binance Futures vào danh sách">+</button></td></tr>`).join('');
+  $('fTop').innerHTML=usdt.length?rows(usdt.slice(0,10)):'<tr><td>Không tải được từ Binance</td></tr>';
+  $('fBot').innerHTML=usdt.length?rows(usdt.slice(-10).reverse()):'<tr><td>Không tải được từ Binance</td></tr>';
+  $('status').textContent='Cập nhật '+hhmm(Date.now());
+  if(!fSel&&syms.length)fSel=syms[0];
+  if(fSel)showFundHist(fSel);
+}
+async function showFundHist(sym){
+  fSel=sym;$('fhTitle').textContent='Lịch sử funding '+sym;
+  document.querySelectorAll('#fTable tr.pick').forEach(r=>r.classList.toggle('sel',r.dataset.s===sym));
+  const box=$('fh');if(fhChart){fhChart.remove();fhChart=null}box.innerHTML='';
+  const [b,o]=await Promise.all([
+    getJSON(`${BF}/fapi/v1/fundingRate?symbol=${sym}&limit=300`).catch(()=>[]),
+    getJSON(`${OK}/api/v5/public/funding-rate-history?instId=${okInst(sym,'perp')}&limit=100`).then(r=>r.data||[]).catch(()=>[])
+  ]);
+  if(fSel!==sym)return;
+  fhChart=LightweightCharts.createChart(box,{width:box.clientWidth,height:300,
+    layout:{background:{color:cssv('--chartbg')},textColor:cssv('--muted')},
+    grid:{vertLines:{color:cssv('--grid')},horzLines:{color:cssv('--grid')}},
+    rightPriceScale:{borderColor:cssv('--line')},timeScale:{borderColor:cssv('--line'),timeVisible:true}});
+  const uniq=a=>{const m=new Map();a.forEach(x=>m.set(x.time,x));return [...m.values()].sort((x,y)=>x.time-y.time)};
+  const hs=fhChart.addHistogramSeries({priceFormat:{type:'price',precision:4,minMove:0.0001},priceLineVisible:false});
+  hs.setData(uniq(b.map(x=>{const v=+x.fundingRate*100;return{time:Math.round(x.fundingTime/1000)+TZ,value:v,color:v>=0?cssv('--up'):cssv('--down')}})));
+  const ls=fhChart.addLineSeries({color:cssv('--ema1'),lineWidth:2,priceLineVisible:false,lastValueVisible:false});
+  ls.setData(uniq(o.map(x=>({time:Math.round(+x.fundingTime/1000)+TZ,value:+x.realizedRate*100||+x.fundingRate*100}))));
+  fhChart.timeScale().fitContent();
+}
+
+/* ---------- sự kiện ---------- */
+$('cats').onclick=e=>{const b=e.target.closest('[data-cat]');if(!b)return;S.cat=b.dataset.cat;store.set('cat',S.cat);renderControls();render()};
+$('tfs').onclick=e=>{const b=e.target.closest('[data-tf]');if(!b)return;S.tf=b.dataset.tf;store.set('tf',S.tf);renderControls();render()};
+['e1','e2'].forEach(id=>$(id).onchange=()=>{const v=Math.max(2,Math.min(500,parseInt($(id).value)||S[id]));S[id]=v;store.set(id,v);renderControls();render()});
+$('cols').onchange=()=>{S.cols=+$('cols').value;store.set('cols',S.cols);document.documentElement.style.setProperty('--cols',S.cols)};
+$('reload').onclick=render;
+$('auto').onclick=()=>{S.auto=!S.auto;$('auto').textContent='Tự làm mới: '+(S.auto?'bật (60s)':'tắt');$('auto').classList.toggle('on',S.auto);
+  clearInterval(timer);if(S.auto)timer=setInterval(render,60000)};
+$('addCat').onchange=updateAdd;
+$('add').onsubmit=e=>{
+  e.preventDefault();
+  const sym=$('addSym').value.trim();if(!sym)return;
+  const cat=$('addCat').value, it={cat,sym};
+  if(cat==='crypto'){it.ex=$('addEx').value;it.mk=$('addMk').value}
+  if(S.items.some(i=>itemKey(i)===itemKey(it))){$('hint').textContent='Mã này đã có trong danh sách';return}
+  S.items.push(it);store.set('items2',S.items);$('addSym').value='';
+  if(S.cat!=='all'&&S.cat!==cat){S.cat=cat;store.set('cat',cat)}
+  renderControls();render();
+};
+$('fundWrap').onclick=e=>{
+  const a=e.target.closest('[data-add]');
+  if(a){const it={cat:'crypto',sym:a.dataset.add,ex:'binance',mk:'perp'};
+    if(!S.items.some(i=>itemKey(i)===itemKey(it))){S.items.push(it);store.set('items2',S.items);a.textContent='✓'}return}
+  const r=e.target.closest('tr.pick');if(r)showFundHist(r.dataset.s);
+};
+$('sSave').onclick=()=>{
+  S.tok=$('sTok').value.trim();S.env=$('sEnv').value;S.base=$('sBase').value.trim();S.proxy=$('sProxy').value.trim();
+  ['tok','env','base','proxy'].forEach(k=>store.set(k,S[k]));
+  $('sMsg').textContent='Đã lưu. Token chỉ nằm trong trình duyệt của bạn.';render();
+};
+$('sCopy').onclick=async()=>{
+  const list=S.items.filter(i=>i.cat!=='crypto').map(i=>({cat:i.cat,sym:i.sym}));
+  const txt=JSON.stringify(list,null,2);
+  try{await navigator.clipboard.writeText(txt);$('sMsg').textContent='Đã chép. Dán vào watchlist.json trong repo.'}
+  catch(e){$('sMsg').textContent='Không chép được, hãy mở console để lấy nội dung.';console.log(txt)}
+};
+
+loadSettings();renderControls();render();
+</script>
+</body>
+</html>
