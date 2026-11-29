@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Thu dữ liệu
-        run: python fetch_data.py
+        run: python collector/fetch_data.py
         env:
           OANDA_TOKEN: ${{ secrets.OANDA_TOKEN }}
           OANDA_ENV: practice
