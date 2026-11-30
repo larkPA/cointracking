@@ -40,7 +40,8 @@ details.set{padding:8px 16px;border-bottom:1px solid var(--line)}
 details.set summary{cursor:pointer;color:var(--muted)}
 .setgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;padding:10px 0}
 .setgrid label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
-.setgrid input,.setgrid select{width:100%}
+.setgrid input:not([type=checkbox]),.setgrid select{width:100%}
+.diag div{padding:2px 0;font-size:13px}
 main{display:grid;gap:12px;padding:16px;grid-template-columns:repeat(var(--cols,2),minmax(0,1fr))}
 @media (max-width:860px){main{grid-template-columns:1fr}}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden;min-width:0}
@@ -143,8 +144,10 @@ tr.pick:hover td,tr.sel td{background:var(--grid)}
   <div class="group">
     <button class="primary" id="sSave" type="button">Lưu cài đặt</button>
     <button class="chip" id="sCopy" type="button">Sao chép watchlist.json cho collector</button>
+    <button class="chip" id="sDiag" type="button">Kiểm tra kết nối</button>
     <span class="hint" id="sMsg"></span>
   </div>
+  <div class="diag" id="diag"></div>
 </details>
 
 <form class="addbar" id="add">
@@ -287,6 +290,16 @@ function findCrosses(data,em,pairs,from,to){
   }
   return ev.sort((x,y)=>x.i-y.i);
 }
+async function fetchT(url,opt,ms){
+  ms=ms||10000;
+  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+  try{return await fetch(url,{...(opt||{}),signal:ac.signal})}
+  catch(e){
+    if(e.name==='AbortError')throw new Error('quá '+ms/1000+'s không phản hồi');
+    if(e instanceof TypeError)throw new TypeError('trình duyệt bị chặn (CORS) hoặc không kết nối được');
+    throw e;
+  }finally{clearTimeout(t)}
+}
 async function getJSON(url,proxy,headers){
   const tries=[url];
   if(proxy==='own'){if(S.proxy)tries.push(S.proxy+encodeURIComponent(url))}
@@ -296,7 +309,7 @@ async function getJSON(url,proxy,headers){
   }
   let err;
   for(const u of tries){
-    try{const r=await fetch(u,headers?{headers}:undefined);if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
+    try{const r=await fetchT(u,headers?{headers}:undefined);if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
     catch(e){err=e}
   }
   throw err;
@@ -392,30 +405,31 @@ const P = {
 const OKBAR={'1m':'1m','5m':'5m','15m':'15m','30m':'30m','1h':'1H','4h':'4H','1d':'1Dutc','1w':'1Wutc','1M':'1Mutc'};
 
 async function fromCollector(it,tf){
-  if(!S.base||location.protocol==='file:')return null;
-  try{
-    const r=await fetch(`${S.base}${itemKey(it)}_${tf}.json?_=${Date.now()}`);
-    if(!r.ok)return null;
-    const j=await r.json();
-    if(!j.candles||j.candles.length<2)return null;
-    return {data:j.candles.map(k=>({t:k[0],o:k[1],h:k[2],l:k[3],c:k[4],v:k[5]||0})),src:'collector '+hhmm(j.updated)};
-  }catch(e){return null}
+  const f=`${S.base}${itemKey(it)}_${tf}.json`;
+  if(location.protocol==='file:')throw new Error('mở bằng file:// nên không đọc được '+f);
+  if(!S.base)throw new Error('chưa đặt thư mục data');
+  const r=await fetchT(f+'?_='+Date.now(),null,8000);
+  if(!r.ok)throw new Error(`chưa có file ${f} (HTTP ${r.status})`);
+  const j=await r.json();
+  if(!j.candles||j.candles.length<2)throw new Error('file '+f+' rỗng');
+  return {data:j.candles.map(k=>({t:k[0],o:k[1],h:k[2],l:k[3],c:k[4],v:k[5]||0})),src:'collector '+hhmm(j.updated)};
 }
 let oandaBlocked=false;
 async function fetchCandles(it,tf){
   if(isLive(it))return {data:await P[it.ex==='okx'?'okx':'binance'](it,tf),src:''};
-  const fx=(it.cat==='forex'||it.cat==='gold');
+  const errs=[],fx=(it.cat==='forex'||it.cat==='gold');
   if(fx&&S.tok&&!oandaBlocked){
     try{return {data:await P.oanda(it,tf),src:'OANDA'}}
-    catch(e){if(e instanceof TypeError)oandaBlocked=true}   // TypeError = trình duyệt chặn CORS
+    catch(e){errs.push('OANDA: '+e.message);if(e instanceof TypeError)oandaBlocked=true}
   }
-  const c=await fromCollector(it,tf);
-  if(c)return c;
+  try{return await fromCollector(it,tf)}catch(e){errs.push('Collector: '+e.message)}
   if(it.cat==='vn'){
-    try{return {data:await P.dnse(it,tf),src:'DNSE'}}
-    catch(e){return {data:await P.vndirect(it,tf),src:'VNDirect'}}
+    try{return {data:await P.dnse(it,tf),src:'DNSE'}}catch(e){errs.push('DNSE: '+e.message)}
+    try{return {data:await P.vndirect(it,tf),src:'VNDirect'}}catch(e){errs.push('VNDirect: '+e.message)}
+  }else{
+    try{return {data:await P.yahoo(it,tf),src:'Yahoo'}}catch(e){errs.push('Yahoo: '+e.message)}
   }
-  return {data:await P.yahoo(it,tf),src:'Yahoo'};
+  throw new Error(errs.join(' · '));
 }
 async function fetchCached(it,tf,fresh){
   const k=itemKey(it)+'|'+tf,c=CACHE.get(k);
@@ -768,7 +782,7 @@ const hlName=b=>/^1000/.test(b)?'k'+b.slice(4):b;
 const fromHl=n=>/^k[A-Z]/.test(n)?'1000'+n.slice(1):n;
 const HLU='https://api.hyperliquid.xyz/info', BG='https://api.bitget.com', BY='https://api.bybit.com';
 async function postJSON(url,body){
-  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const r=await fetchT(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
 }
 function medH(ts,d){   // suy ra chu kỳ funding (giờ) từ khoảng cách giữa các mốc
@@ -903,16 +917,18 @@ function saveFD(){store.set('fd',FD)}
 function renderFundTable(){
   const bases=FC.bases,exs=FD.exs;
   let h='<tr><th>Coin</th>'+exs.map(e=>`<th>${FEX[e].name}</th>`).join('')+'<th>TB các sàn</th><th>Chênh max-min (bps)</th><th>Kỳ tới</th></tr>';
-  if(!bases.length)h+=`<tr><td colspan="${exs.length+4}">Chưa có coin nào trong danh sách.</td></tr>`;
+  if(!bases.length)h+=`<tr><td colspan="${exs.length+4}">Chưa có coin crypto nào trong danh sách.</td></tr>`;
   bases.forEach(b=>{
     const vs=[],ns=[];
-    const cells=exs.map(e=>{const x=FC.cur[e]&&FC.cur[e][b];if(!x)return '<td>–</td>';
+    const cells=exs.map(e=>{
+      if(FC.pending&&FC.pending.has(e))return '<td class="sub">…</td>';
+      const x=FC.cur[e]&&FC.cur[e][b];if(!x)return '<td>–</td>';
       const v=conv(x.r,x.h);vs.push(v);if(x.n>Date.now())ns.push(x.n);return cell(v)});
     const avg=mean(vs),sp=vs.length>1?(Math.max(...vs)-Math.min(...vs))*1e4:null;
     h+=`<tr class="pick ${fSel===b?'sel':''}" data-s="${b}"><td><b>${b}</b></td>${cells.join('')}${cell(avg)}<td>${sp==null?'–':sp.toFixed(2)}</td><td>${ns.length?cd(Math.min(...ns)):'–'}</td></tr>`;
   });
   $('fTable').innerHTML=h;
-  $('fMsg').textContent=FC.fails.length?'Không lấy được từ: '+FC.fails.join(', ')+' (sàn chặn trình duyệt hoặc đổi API)':'';
+  $('fMsg').textContent=FC.fails.length?'Lỗi: '+FC.fails.join(' · '):'';
 }
 function renderSummary(base,data){
   const exs=FD.exs.filter(e=>data[e]&&data[e].length);
@@ -965,6 +981,7 @@ async function showFundHist(base){
 }
 async function loadTops(){
   const ex=FD.bulk;
+  $('fTop').innerHTML=$('fBot').innerHTML='<tr><td>Đang tải…</td></tr>';
   try{
     const rows=(await FEX[ex].bulk()).filter(x=>isFinite(x.r));
     rows.sort((a,b)=>conv(b.r,b.h)-conv(a.r,a.h));
@@ -972,21 +989,25 @@ async function loadTops(){
       `<tr><td>${x.s}</td>${cell(conv(x.r,x.h))}<td>${x.n>Date.now()?cd(x.n):'–'}</td><td><button class="add" data-add="${x.s}" title="Thêm vào danh sách (Binance Futures)">+</button></td></tr>`).join('');
     $('fTop').innerHTML=mk(rows.slice(0,10));
     $('fBot').innerHTML=mk(rows.slice(-10).reverse());
-  }catch(e){$('fTop').innerHTML=$('fBot').innerHTML='<tr><td>Không tải được từ '+FEX[ex].name+'</td></tr>'}
+  }catch(e){$('fTop').innerHTML=$('fBot').innerHTML='<tr><td>'+FEX[ex].name+': '+String(e.message||e).replace(/</g,'&lt;')+'</td></tr>'}
 }
 async function loadFunding(){
   const my=++runId;
   FC.bases=[...new Set(S.items.filter(isLive).map(i=>baseOf(i.sym)))];
   if(fSel&&!FC.bases.includes(fSel))fSel=null;
-  $('fTable').innerHTML='<tr><td>Đang tải…</td></tr>';
-  const fails=[],cur={};
-  await Promise.all(FD.exs.map(async e=>{try{cur[e]=await FEX[e].current(FC.bases)}catch(x){cur[e]={};fails.push(FEX[e].name)}}));
-  if(my!==runId)return;
-  FC.cur=cur;FC.fails=fails;
-  renderFundTable();loadTops();
-  $('status').textContent='Cập nhật '+hhmm(Date.now());
   if(!fSel&&FC.bases.length)fSel=FC.bases[0];
+  FC.cur={};FC.fails=[];FC.pending=new Set(FD.exs);
+  renderFundTable();loadTops();
   if(fSel)showFundHist(fSel);
+  let left=FD.exs.length;
+  FD.exs.forEach(async e=>{
+    try{FC.cur[e]=await FEX[e].current(FC.bases)}
+    catch(x){FC.cur[e]={};FC.fails.push(FEX[e].name+': '+String(x.message||x))}
+    FC.pending.delete(e);
+    if(my!==runId)return;
+    renderFundTable();
+    if(--left===0)$('status').textContent='Cập nhật '+hhmm(Date.now());
+  });
 }
 function renderFundControls(){
   $('fUnit').value=FD.unit;$('fRange').value=String(FD.range);$('fBulk').value=FD.bulk;
@@ -1090,6 +1111,37 @@ $('sCopy').onclick=async()=>{
   try{await navigator.clipboard.writeText(txt);$('sMsg').textContent='Đã chép. Dán vào watchlist.json trong repo.'}
   catch(e){$('sMsg').textContent='Không chép được, mở console để lấy nội dung.';console.log(txt)}
 };
+async function diag(){
+  const out=$('diag');out.innerHTML='<div class="hint">Đang kiểm tra (tối đa 10 giây mỗi mục)…</div>';
+  const now=Math.floor(Date.now()/1000);
+  const yh=`https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?interval=1h&range=5d`;
+  const T=[
+    ['Binance Spot',()=>fetchT(BS2+'/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=2')],
+    ['Binance Futures',()=>fetchT(BF+'/fapi/v1/premiumIndex?symbol=BTCUSDT')],
+    ['OKX',()=>fetchT(OK+'/api/v5/public/funding-rate?instId=BTC-USDT-SWAP')],
+    ['Bybit',()=>fetchT(BY+'/v5/market/tickers?category=linear&symbol=BTCUSDT')],
+    ['Bitget',()=>fetchT(BG+'/api/v2/mix/market/current-fund-rate?symbol=BTCUSDT&productType=USDT-FUTURES')],
+    ['Hyperliquid',()=>fetchT(HLU,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'metaAndAssetCtxs'})})],
+    ['Yahoo trực tiếp',()=>fetchT(yh)],
+    ['Yahoo qua proxy công cộng',()=>fetchT('https://api.allorigins.win/raw?url='+encodeURIComponent(yh))],
+    ['DNSE (cổ phiếu VN)',()=>fetchT(`https://services.entrade.com.vn/chart-api/v2/ohlcs/stock?from=${now-5*86400}&to=${now}&symbol=FPT&resolution=1H`)],
+    ['VNDirect (cổ phiếu VN)',()=>fetchT(`https://dchart-api.vndirect.com.vn/dchart/history?resolution=60&symbol=FPT&from=${now-5*86400}&to=${now}`)],
+    ['File collector: vàng',()=>fetchT(`${S.base}gold_XAUUSD_1h.json?_=${Date.now()}`)],
+    ['File collector: FPT',()=>fetchT(`${S.base}vn_FPT_1h.json?_=${Date.now()}`)],
+    ['File collector: EURUSD',()=>fetchT(`${S.base}forex_EURUSD_1h.json?_=${Date.now()}`)]
+  ];
+  out.innerHTML='';
+  await Promise.all(T.map(async([name,fn])=>{
+    const row=document.createElement('div');row.textContent=name+': đang thử…';out.appendChild(row);
+    const t0=performance.now();
+    try{
+      const r=await fn(),ms=Math.round(performance.now()-t0);
+      row.className=r.ok?'up':'down';
+      row.textContent=`${name}: ${r.ok?'OK':'HTTP '+r.status} (${ms} ms)`;
+    }catch(e){row.className='down';row.textContent=`${name}: ${e.message}`}
+  }));
+}
+$('sDiag').onclick=diag;
 window.addEventListener('focus',()=>{unread=0;updateBell()});
 
 function boot(){
