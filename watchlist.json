@@ -1,14 +1,14 @@
 [
   {"cat": "crypto", "sym": "BTCUSDT", "ex": "binance", "mk": "spot"},
   {"cat": "crypto", "sym": "BTCUSDT", "ex": "binance", "mk": "perp"},
-  {"cat": "crypto", "sym": "BTCUSDT", "ex": "okx",     "mk": "perp"},
+  {"cat": "crypto", "sym": "BTCUSDT", "ex": "okx", "mk": "perp"},
   {"cat": "crypto", "sym": "ETHUSDT", "ex": "binance", "mk": "perp"},
-  {"cat": "crypto", "sym": "SOLUSDT", "ex": "okx",     "mk": "spot"},
-  {"cat": "gold",   "sym": "XAUUSDT", "ex": "binance", "mk": "perp"},
-  {"cat": "forex",  "sym": "EURUSD"},
-  {"cat": "forex",  "sym": "USDJPY"},
-  {"cat": "us",     "sym": "NVDA"},
-  {"cat": "vn",     "sym": "FPT"},
-  {"cat": "vn",     "sym": "VCB"},
-  {"cat": "vn",     "sym": "VNINDEX"}
+  {"cat": "crypto", "sym": "SOLUSDT", "ex": "okx", "mk": "spot"},
+  {"cat": "gold", "sym": "XAUUSD"},
+  {"cat": "forex", "sym": "EURUSD"},
+  {"cat": "forex", "sym": "USDJPY"},
+  {"cat": "us", "sym": "NVDA"},
+  {"cat": "vn", "sym": "FPT"},
+  {"cat": "vn", "sym": "VCB"},
+  {"cat": "vn", "sym": "VNINDEX"}
 ]

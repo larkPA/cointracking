@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Thu nến, ghi data/*.json cho trang web và gửi cảnh báo EMA cắt nhau qua Telegram.
 
+Nguồn: crypto = Binance/OKX; vàng và forex = OANDA (cần OANDA_TOKEN) hoặc Yahoo; cổ phiếu VN = DNSE/VNDirect.
+
 Chỉ dùng thư viện chuẩn. Chạy bằng GitHub Actions (xem .github/workflows/).
 
 Tham số:
-  --kind live|static|all   live = crypto/vàng qua Binance/OKX, static = forex/cổ phiếu (mặc định all)
+  --kind live|static|all   live = crypto qua Binance/OKX, static = vàng/forex/cổ phiếu (mặc định all)
   --cats a,b               giới hạn loại tài sản: crypto,gold,forex,us,vn
   --alerts-only            chỉ cảnh báo, không ghi file nến
+  --no-alert-cats a,b      ghi nến nhưng không cảnh báo cho các loại này (tránh báo trùng giữa 2 workflow)
   --state FILE             file lưu các cảnh báo đã gửi (mặc định data/alerts_state.json)
 
 Biến môi trường:
@@ -61,7 +64,7 @@ def canon_crypto(s):
 
 
 def is_live(it):
-    return it.get("cat") in ("crypto", "gold") and it.get("ex") in ("binance", "okx")
+    return it.get("cat") == "crypto" and it.get("ex") in ("binance", "okx")
 
 
 def item_key(it):
@@ -138,7 +141,7 @@ def okx(it, tf):
 
 def oanda(sym, tf):
     g = {"1m": "M1", "5m": "M5", "15m": "M15", "30m": "M30", "1h": "H1", "4h": "H4", "1d": "D", "1w": "W", "1M": "M"}[tf]
-    c = canon(sym)
+    c = re.sub(r"USDT$", "USD", canon(sym))
     if not re.fullmatch(r"[A-Z]{6}", c):
         raise ValueError("OANDA cần cặp 6 chữ cái")
     d = get_json(f"https://{OANDA_HOST}/v3/instruments/{c[:3]}_{c[3:]}/candles?granularity={g}&count=1500&price=M",
@@ -229,8 +232,6 @@ def fetch(it, tf):
             return fn({**it, "ex": ex}, tf), ex
         except Exception as e:  # noqa: BLE001
             print(f"  {ex} lỗi: {e}", file=sys.stderr)
-    if it["cat"] == "gold":
-        return fetch_static("gold", "XAUUSD", tf)
     raise RuntimeError("không lấy được dữ liệu")
 
 
@@ -284,12 +285,14 @@ def main():
     ap.add_argument("--kind", choices=["live", "static", "all"], default="all")
     ap.add_argument("--cats", default="")
     ap.add_argument("--alerts-only", action="store_true")
+    ap.add_argument("--no-alert-cats", default="")
     ap.add_argument("--state", default=os.path.join("data", "alerts_state.json"))
     args = ap.parse_args()
 
     tfs_write = [] if args.alerts_only else split_env("TFS", "15m,1h,4h,1d,1w")
     tfs_alert = split_env("ALERT_TFS", "15m,1h,4h,1d")
     cats = {c.strip() for c in args.cats.split(",") if c.strip()}
+    no_alert = {c.strip() for c in args.no_alert_cats.split(",") if c.strip()}
 
     with open(os.path.join(ROOT, "watchlist.json"), encoding="utf-8") as f:
         items = json.load(f)
@@ -320,7 +323,7 @@ def main():
                 if tf in tfs_write:
                     with open(os.path.join(OUT, f"{key}_{tf}.json"), "w", encoding="utf-8") as f:
                         json.dump({"updated": now_iso, "source": src, "candles": candles}, f, separators=(",", ":"))
-                if tf in tfs_alert:
+                if tf in tfs_alert and it["cat"] not in no_alert:
                     for fa, sl, d, t, price in find_crosses(candles):
                         k = f"{key}|{tf}|{fa}/{sl}|{d}|{t}"
                         if k in seen_set:
