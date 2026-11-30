@@ -24,13 +24,15 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data")
-UA = {"User-Agent": "Mozilla/5.0 (compatible; tracker-collector/2.0)"}
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+      "Accept": "application/json,text/plain,*/*"}
 PAIRS = [(10, 20), (50, 200)]
 SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800, "1M": 2592000}
 SPAN = {"1m": 5, "5m": 30, "15m": 60, "30m": 90, "1h": 90, "4h": 90, "1d": 3650, "1w": 7300, "1M": 9000}
@@ -48,10 +50,22 @@ def split_env(name, default):
 
 
 # ---------- tiện ích ----------
-def get_json(url, headers=None, data=None):
-    req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)
+def get_json(url, headers=None, data=None, retries=3):
+    """GET/POST JSON, thử lại khi bị giới hạn (429) hoặc lỗi máy chủ (5xx)."""
+    last = None
+    for i in range(retries):
+        try:
+            req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code not in (429, 500, 502, 503, 504):
+                break
+        except Exception as e:  # noqa: BLE001
+            last = e
+        time.sleep(2 * (i + 1))
+    raise last
 
 
 def canon(s):
@@ -170,8 +184,17 @@ def yahoo(cat, sym, tf):
     iv, rg = {"1m": ("1m", "7d"), "5m": ("5m", "60d"), "15m": ("15m", "60d"), "30m": ("30m", "60d"),
               "1h": ("60m", "730d"), "4h": ("60m", "730d"), "1d": ("1d", "10y"),
               "1w": ("1wk", "20y"), "1M": ("1mo", "max")}[tf]
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yahoo_symbol(cat, sym))}?interval={iv}&range={rg}"
-    r = get_json(url)["chart"]["result"][0]
+    path = f"/v8/finance/chart/{urllib.parse.quote(yahoo_symbol(cat, sym))}?interval={iv}&range={rg}"
+    last = None
+    r = None
+    for host in ("query1", "query2"):                      # Yahoo hay chặn IP của GitHub, thử cả hai máy chủ
+        try:
+            r = get_json(f"https://{host}.finance.yahoo.com{path}")["chart"]["result"][0]
+            break
+        except Exception as e:  # noqa: BLE001
+            last = e
+    if r is None:
+        raise last
     q = r["indicators"]["quote"][0]
     vols = q.get("volume") or [0] * len(r["timestamp"])
     out = []
