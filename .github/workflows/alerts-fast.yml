@@ -1,0 +1,41 @@
+name: alerts-fast
+
+# Crypto và vàng: quét 5 phút một lần (mức nhanh nhất GitHub cho phép), chỉ gửi cảnh báo Telegram.
+# Giờ cron là UTC (giờ VN = UTC+7). Nghỉ từ 1h đến 6h sáng giờ VN.
+on:
+  schedule:
+    - cron: '*/5 0-17 * * *'
+    - cron: '*/5 23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: alerts-fast
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Quét cảnh báo EMA
+        run: python collector/fetch_data.py --kind live --alerts-only --state data/alerts_fast.json
+        env:
+          ALERT_TFS: 5m,15m,1h,4h,1d
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          OANDA_TOKEN: ${{ secrets.OANDA_TOKEN }}
+      - name: Lưu trạng thái cảnh báo
+        run: |
+          git config user.name "collector"
+          git config user.email "collector@users.noreply.github.com"
+          git add data/alerts_fast.json 2>/dev/null || true
+          git diff --cached --quiet && exit 0
+          git commit -m "alerts-fast $(date -u +%H:%M)"
+          for i in 1 2 3; do git pull --rebase --autostash && git push && break || sleep 5; done
