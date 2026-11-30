@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Thu dữ liệu nến cho forex, vàng, cổ phiếu Mỹ và cổ phiếu VN, ghi ra data/*.json.
+"""Thu nến, ghi data/*.json cho trang web và gửi cảnh báo EMA cắt nhau qua Telegram.
 
-Chạy định kỳ bằng GitHub Actions (xem .github/workflows/collect.yml).
-Chỉ dùng thư viện chuẩn của Python.
+Chỉ dùng thư viện chuẩn. Chạy bằng GitHub Actions (xem .github/workflows/).
+
+Tham số:
+  --kind live|static|all   live = crypto/vàng qua Binance/OKX, static = forex/cổ phiếu (mặc định all)
+  --cats a,b               giới hạn loại tài sản: crypto,gold,forex,us,vn
+  --alerts-only            chỉ cảnh báo, không ghi file nến
+  --state FILE             file lưu các cảnh báo đã gửi (mặc định data/alerts_state.json)
 
 Biến môi trường:
-  OANDA_TOKEN  token OANDA (tuỳ chọn). Không có thì forex/vàng lấy từ Yahoo.
-  OANDA_ENV    practice (mặc định) hoặc live
-  TFS          các khung cần thu, mặc định 5m,15m,1h,4h,1d
+  TFS          khung ghi file cho trang web       (mặc định 15m,1h,4h,1d,1w)
+  ALERT_TFS    khung quét cảnh báo                (mặc định 15m,1h,4h,1d)
+  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   gửi cảnh báo, thiếu thì chỉ in ra log
+  OANDA_TOKEN, OANDA_ENV                 forex/vàng qua OANDA, thiếu thì dùng Yahoo
 """
+import argparse
 import json
 import os
 import re
@@ -16,19 +23,30 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data")
-TFS = [t.strip() for t in os.environ.get("TFS", "5m,15m,1h,4h,1d").split(",") if t.strip()]
+UA = {"User-Agent": "Mozilla/5.0 (compatible; tracker-collector/2.0)"}
+PAIRS = [(10, 20), (50, 200)]
+SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800, "1M": 2592000}
+SPAN = {"1m": 5, "5m": 30, "15m": 60, "30m": 90, "1h": 90, "4h": 90, "1d": 3650, "1w": 7300, "1M": 9000}
+DAY = 86400
+VN_INDEX = {"VNINDEX", "VN30", "HNXINDEX", "HNX30", "UPCOMINDEX"}
 OANDA_TOKEN = os.environ.get("OANDA_TOKEN", "").strip()
 OANDA_HOST = "api-fxtrade.oanda.com" if os.environ.get("OANDA_ENV") == "live" else "api-fxpractice.oanda.com"
-VN_INDEX = {"VNINDEX", "VN30", "HNXINDEX", "HNX30", "UPCOMINDEX"}
-UA = {"User-Agent": "Mozilla/5.0 (compatible; tracker-collector/1.0)"}
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+OKBAR = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "4h": "4H", "1d": "1Dutc", "1w": "1Wutc", "1M": "1Mutc"}
 
 
-def get_json(url, headers=None):
-    req = urllib.request.Request(url, headers={**UA, **(headers or {})})
+def split_env(name, default):
+    return [t.strip() for t in os.environ.get(name, default).split(",") if t.strip()]
+
+
+# ---------- tiện ích ----------
+def get_json(url, headers=None, data=None):
+    req = urllib.request.Request(url, data=data, headers={**UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
 
@@ -37,25 +55,85 @@ def canon(s):
     return re.sub(r"[^A-Z0-9]", "", re.sub(r"=X$", "", s.upper()))
 
 
+def canon_crypto(s):
+    x = re.sub(r"[^A-Z0-9]", "", s.upper())
+    return x if re.search(r"(USDT|USDC)$", x) else x + "USDT"
+
+
+def is_live(it):
+    return it.get("cat") in ("crypto", "gold") and it.get("ex") in ("binance", "okx")
+
+
+def item_key(it):
+    if is_live(it):
+        return f"{it['cat']}_{it['ex']}_{it.get('mk', 'spot')}_{canon_crypto(it['sym'])}"
+    return f"{it['cat']}_{canon(it['sym'])}"
+
+
+def title(it):
+    if is_live(it):
+        return canon_crypto(it["sym"]) + (" (Binance" if it["ex"] == "binance" else " (OKX") + (" Futures)" if it.get("mk") == "perp" else " Spot)")
+    return it["sym"].upper()
+
+
 def aggregate(candles, secs):
     out, cur = [], None
-    for t, o, h, l, c in candles:
+    for t, o, h, l, c, v in candles:
         b = t // secs * secs
         if cur is None or cur[0] != b:
             if cur:
                 out.append(cur)
-            cur = [b, o, h, l, c]
+            cur = [b, o, h, l, c, v]
         else:
             cur[2] = max(cur[2], h)
             cur[3] = min(cur[3], l)
             cur[4] = c
+            cur[5] += v
     if cur:
         out.append(cur)
     return out
 
 
-DAY = 86400
-SPAN = {"1m": 5, "5m": 30, "15m": 60, "30m": 90, "1h": 90, "4h": 90, "1d": 3650, "1w": 7300, "1M": 9000}
+# ---------- nguồn dữ liệu (trả về [[t,o,h,l,c,v], ...]) ----------
+def binance(it, tf):
+    sym = canon_crypto(it["sym"])
+    q = f"symbol={sym}&interval={tf}&limit=1000"
+    if it.get("mk") == "perp":
+        urls = [f"https://fapi.binance.com/fapi/v1/klines?{q}"]
+    else:
+        urls = [f"https://data-api.binance.vision/api/v3/klines?{q}", f"https://api.binance.com/api/v3/klines?{q}"]
+    err = None
+    for u in urls:
+        try:
+            d = get_json(u)
+            return [[k[0] // 1000, float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])] for k in d]
+        except Exception as e:  # noqa: BLE001
+            err = e
+    raise err
+
+
+def okx_inst(sym, mk):
+    q = "USDC" if sym.endswith("USDC") else "USDT"
+    b = sym[: -len(q)]
+    return f"{b}-{q}-SWAP" if mk == "perp" else f"{b}-{q}"
+
+
+def okx(it, tf):
+    inst = okx_inst(canon_crypto(it["sym"]), it.get("mk", "spot"))
+    out, after = [], ""
+    for _ in range(3):
+        d = get_json(f"https://www.okx.com/api/v5/market/candles?instId={inst}&bar={OKBAR[tf]}&limit=300{after}")
+        if d.get("code") not in (None, "0"):
+            raise ValueError(d.get("msg") or "OKX lỗi")
+        rows = d.get("data") or []
+        for r in rows:
+            out.append([int(r[0]) // 1000, float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])])
+        if len(rows) < 300:
+            break
+        after = "&after=" + rows[-1][0]
+    if not out:
+        raise ValueError("OKX không có dữ liệu " + inst)
+    return out
 
 
 def oanda(sym, tf):
@@ -63,13 +141,13 @@ def oanda(sym, tf):
     c = canon(sym)
     if not re.fullmatch(r"[A-Z]{6}", c):
         raise ValueError("OANDA cần cặp 6 chữ cái")
-    url = f"https://{OANDA_HOST}/v3/instruments/{c[:3]}_{c[3:]}/candles?granularity={g}&count=1500&price=M"
-    d = get_json(url, {"Authorization": "Bearer " + OANDA_TOKEN})
+    d = get_json(f"https://{OANDA_HOST}/v3/instruments/{c[:3]}_{c[3:]}/candles?granularity={g}&count=1500&price=M",
+                 {"Authorization": "Bearer " + OANDA_TOKEN})
     out = []
     for k in d["candles"]:
         t = int(datetime.strptime(k["time"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
         m = k["mid"]
-        out.append([t, float(m["o"]), float(m["h"]), float(m["l"]), float(m["c"])])
+        out.append([t, float(m["o"]), float(m["h"]), float(m["l"]), float(m["c"]), float(k.get("volume", 0))])
     return out
 
 
@@ -77,9 +155,9 @@ def yahoo_symbol(cat, sym):
     s = sym.strip().upper()
     if cat in ("forex", "gold"):
         c = canon(s)
-        if c == "XAUUSD":
+        if c in ("XAUUSD", "XAUUSDT"):
             return "GC=F"
-        if c == "XAGUSD":
+        if c in ("XAGUSD", "XAGUSDT"):
             return "SI=F"
         return c + "=X" if re.fullmatch(r"[A-Z]{6}", c) else s
     return s
@@ -92,10 +170,11 @@ def yahoo(cat, sym, tf):
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(yahoo_symbol(cat, sym))}?interval={iv}&range={rg}"
     r = get_json(url)["chart"]["result"][0]
     q = r["indicators"]["quote"][0]
+    vols = q.get("volume") or [0] * len(r["timestamp"])
     out = []
     for i, t in enumerate(r["timestamp"]):
         if q["close"][i] is not None and q["open"][i] is not None:
-            out.append([t, q["open"][i], q["high"][i], q["low"][i], q["close"][i]])
+            out.append([t, q["open"][i], q["high"][i], q["low"][i], q["close"][i], vols[i] or 0])
     return aggregate(out, 4 * 3600) if tf == "4h" else out
 
 
@@ -109,7 +188,8 @@ def dnse(sym, tf):
     d = get_json(f"https://services.entrade.com.vn/chart-api/v2/ohlcs/{typ}?from={to - SPAN[tf] * DAY}&to={to}&symbol={s}&resolution={res}")
     if not d.get("t"):
         raise ValueError("DNSE không có dữ liệu " + s)
-    out = [[int(t), d["o"][i], d["h"][i], d["l"][i], d["c"][i]] for i, t in enumerate(d["t"])]
+    v = d.get("v") or [0] * len(d["t"])
+    out = [[int(t), d["o"][i], d["h"][i], d["l"][i], d["c"][i], v[i] or 0] for i, t in enumerate(d["t"])]
     return aggregate(out, 4 * 3600) if tf == "4h" else out
 
 
@@ -120,46 +200,146 @@ def vndirect(sym, tf):
     d = get_json(f"https://dchart-api.vndirect.com.vn/dchart/history?resolution={res}&symbol={s}&from={to - SPAN[tf] * DAY}&to={to}")
     if d.get("s") != "ok":
         raise ValueError("VNDirect không có dữ liệu " + s)
-    out = [[int(t), d["o"][i], d["h"][i], d["l"][i], d["c"][i]] for i, t in enumerate(d["t"])]
+    v = d.get("v") or [0] * len(d["t"])
+    out = [[int(t), d["o"][i], d["h"][i], d["l"][i], d["c"][i], v[i] or 0] for i, t in enumerate(d["t"])]
     return aggregate(out, 4 * 3600) if tf == "4h" else out
 
 
-def fetch(cat, sym, tf):
+def fetch_static(cat, sym, tf):
     if cat == "vn":
         try:
             return dnse(sym, tf), "DNSE"
-        except Exception:
+        except Exception:  # noqa: BLE001
             return vndirect(sym, tf), "VNDirect"
     if cat in ("forex", "gold") and OANDA_TOKEN:
         try:
             return oanda(sym, tf), "OANDA"
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"  OANDA lỗi ({e}), chuyển sang Yahoo")
     return yahoo(cat, sym, tf), "Yahoo"
 
 
+def fetch(it, tf):
+    if not is_live(it):
+        return fetch_static(it["cat"], it["sym"], tf)
+    first = it["ex"]
+    for ex in (first, "okx" if first == "binance" else "binance"):   # runner GitHub ở Mỹ, Binance futures có thể bị chặn
+        try:
+            fn = binance if ex == "binance" else okx
+            return fn({**it, "ex": ex}, tf), ex
+        except Exception as e:  # noqa: BLE001
+            print(f"  {ex} lỗi: {e}", file=sys.stderr)
+    if it["cat"] == "gold":
+        return fetch_static("gold", "XAUUSD", tf)
+    raise RuntimeError("không lấy được dữ liệu")
+
+
+# ---------- EMA và cảnh báo ----------
+def ema(vals, n):
+    out = [None] * len(vals)
+    if len(vals) < n:
+        return out
+    k = 2 / (n + 1)
+    e = sum(vals[:n]) / n
+    out[n - 1] = e
+    for i in range(n, len(vals)):
+        e = vals[i] * k + e * (1 - k)
+        out[i] = e
+    return out
+
+
+def find_crosses(candles, lookback=2):
+    """Tìm các lần cắt ở `lookback` nến đã đóng gần nhất (bỏ nến đang chạy)."""
+    closed = candles[:-1]
+    closes = [c[4] for c in closed]
+    res = []
+    for f, s in PAIRS:
+        if len(closed) < s + 2:
+            continue
+        a, b = ema(closes, f), ema(closes, s)
+        for i in range(max(1, len(closed) - lookback), len(closed)):
+            if a[i] is None or b[i] is None or a[i - 1] is None or b[i - 1] is None:
+                continue
+            d0, d1 = a[i - 1] - b[i - 1], a[i] - b[i]
+            if d0 <= 0 < d1:
+                res.append((f, s, "up", closed[i][0], closed[i][4]))
+            elif d0 >= 0 > d1:
+                res.append((f, s, "down", closed[i][0], closed[i][4]))
+    return res
+
+
+def send_telegram(text):
+    if not TG_TOKEN or not TG_CHAT:
+        print("[chưa cấu hình Telegram]", text)
+        return
+    body = json.dumps({"chat_id": TG_CHAT, "text": text}).encode()
+    try:
+        get_json(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", {"Content-Type": "application/json"}, body)
+    except Exception as e:  # noqa: BLE001
+        print("Telegram lỗi:", e, file=sys.stderr)
+
+
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--kind", choices=["live", "static", "all"], default="all")
+    ap.add_argument("--cats", default="")
+    ap.add_argument("--alerts-only", action="store_true")
+    ap.add_argument("--state", default=os.path.join("data", "alerts_state.json"))
+    args = ap.parse_args()
+
+    tfs_write = [] if args.alerts_only else split_env("TFS", "15m,1h,4h,1d,1w")
+    tfs_alert = split_env("ALERT_TFS", "15m,1h,4h,1d")
+    cats = {c.strip() for c in args.cats.split(",") if c.strip()}
+
     with open(os.path.join(ROOT, "watchlist.json"), encoding="utf-8") as f:
         items = json.load(f)
-    now = datetime.now(timezone.utc).isoformat()
+    items = [it for it in items
+             if (not cats or it["cat"] in cats)
+             and (args.kind == "all" or (args.kind == "live") == is_live(it))]
+
+    state_path = os.path.join(ROOT, args.state)
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            seen = json.load(f).get("seen", [])
+    except Exception:  # noqa: BLE001
+        seen = []
+    seen_set, changed = set(seen), False
+
+    os.makedirs(OUT, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    now = time.time()
     failed = 0
     for it in items:
-        cat, sym = it["cat"], it["sym"]
-        key = f"{cat}_{canon(sym)}"
-        for tf in TFS:
+        key = item_key(it)
+        for tf in dict.fromkeys(tfs_write + tfs_alert):
             try:
-                candles, src = fetch(cat, sym, tf)
+                candles, src = fetch(it, tf)
+                candles = sorted({c[0]: c for c in candles}.values())
                 if len(candles) < 2:
                     raise ValueError("quá ít nến")
-                candles = sorted({c[0]: c for c in candles}.values())
-                with open(os.path.join(OUT, f"{key}_{tf}.json"), "w", encoding="utf-8") as f:
-                    json.dump({"updated": now, "source": src, "candles": candles}, f, separators=(",", ":"))
+                if tf in tfs_write:
+                    with open(os.path.join(OUT, f"{key}_{tf}.json"), "w", encoding="utf-8") as f:
+                        json.dump({"updated": now_iso, "source": src, "candles": candles}, f, separators=(",", ":"))
+                if tf in tfs_alert:
+                    for fa, sl, d, t, price in find_crosses(candles):
+                        k = f"{key}|{tf}|{fa}/{sl}|{d}|{t}"
+                        if k in seen_set:
+                            continue
+                        seen_set.add(k)
+                        changed = True
+                        if t >= now - 3 * SEC[tf]:       # chỉ báo tín hiệu còn mới
+                            vn = datetime.fromtimestamp(t + SEC[tf], timezone(timedelta(hours=7))).strftime("%H:%M %d/%m")
+                            icon, verb = ("🟢", "cắt lên (golden cross)") if d == "up" else ("🔴", "cắt xuống (death cross)")
+                            send_telegram(f"{icon} {title(it)} {tf}: EMA{fa} {verb} EMA{sl}\nGiá {price:g} · nến đóng lúc {vn} (giờ VN)")
                 print(f"ok   {key} {tf} {len(candles)} nến ({src})")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 failed += 1
                 print(f"lỗi  {key} {tf}: {e}", file=sys.stderr)
-            time.sleep(0.3)
+            time.sleep(0.2)
+
+    if changed:
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"seen": list(seen_set)[-1000:]}, f, separators=(",", ":"))
     print(f"xong, {failed} lỗi")
 
 
