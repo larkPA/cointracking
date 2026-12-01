@@ -1,11 +1,12 @@
 name: collect-data
 
-# Forex, cổ phiếu Mỹ, cổ phiếu VN, vàng nguồn Yahoo/OANDA: ghi data/*.json cho trang web và gửi cảnh báo.
+# Ghi dữ liệu nến vàng, forex, cổ phiếu Mỹ và Việt Nam vào data/*.json cho biểu đồ trên trang web.
+# (Cảnh báo và tín hiệu lệnh do workflow alerts-fast phụ trách.)
 # Giờ cron là UTC (giờ VN = UTC+7). Nghỉ từ 1h đến 6h sáng giờ VN.
 on:
   schedule:
-    - cron: '*/15 2-7 * * 1-5'     # cổ phiếu VN: chỉ trong giờ giao dịch (9h đến 14h45 giờ VN), 15 phút/lần
-    - cron: '*/30 0-17 * * 1-5'    # forex, cổ phiếu Mỹ: 30 phút/lần, 7h sáng đến 0h59 giờ VN
+    - cron: '*/15 2-7 * * 1-5'     # cổ phiếu VN: giờ giao dịch (9h đến 14h45 giờ VN), 15 phút/lần
+    - cron: '*/30 0-17 * * 1-5'    # forex, vàng, cổ phiếu Mỹ: 30 phút/lần
     - cron: '*/30 23 * * 0-4'      # forex: 6h sáng giờ VN
   workflow_dispatch:
 
@@ -26,13 +27,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Thu dữ liệu
-        run: python collector/fetch_data.py --kind static --cats "$CATS" --state data/alerts_other.json
+        run: python collector/fetch_data.py --mode data --cats "$CATS"
         env:
           CATS: ${{ github.event.schedule == '*/15 2-7 * * 1-5' && 'vn' || (github.event.schedule != '' && 'forex,gold,us' || 'vn,forex,gold,us') }}
           TFS: 15m,1h,4h,1d,1w
-          ALERT_TFS: 15m,1h,4h,1d
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           OANDA_TOKEN: ${{ secrets.OANDA_TOKEN }}
           OANDA_ENV: practice
       - name: Commit nếu có thay đổi
@@ -40,6 +38,7 @@ jobs:
           git config user.name "collector"
           git config user.email "collector@users.noreply.github.com"
           git add data
+          git reset -q data/alerts_fast.json data/trades.json 2>/dev/null || true
           git diff --cached --quiet && exit 0
           git commit -m "data $(date -u +%H:%M)"
           for i in 1 2 3; do git pull --rebase --autostash && git push && break || sleep 5; done
