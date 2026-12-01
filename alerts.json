@@ -1,5 +1,7 @@
 {
   "pairs": [[10, 20], [50, 200]],
   "price_emas": [10, 200],
-  "tfs": ["15m", "1h", "4h", "1d", "1w", "1M"]
+  "price_min_tf": "15m",
+  "tfs": ["15m", "1h", "4h", "1d", "1w", "1M"],
+  "trade": {"on": true, "tfs": ["15m", "1h", "4h", "1d"], "min_score": 6, "expiry_candles": 80}
 }

@@ -123,6 +123,15 @@ tr.pick:hover td,tr.sel td{background:var(--grid)}
       <div class="group" id="apprice"></div>
     </div>
     <div>
+      <div class="hint">Giá cắt EMA: chỉ báo từ khung</div>
+      <select id="apmin" aria-label="Khung tối thiểu"></select>
+    </div>
+    <div>
+      <div class="hint">Tín hiệu lệnh (Entry / SL / TP)</div>
+      <div class="group" id="atrade"></div>
+      <div class="group" style="margin-top:6px"><label class="sub">Điểm tối thiểu</label><select id="atmin" aria-label="Điểm tối thiểu"></select></div>
+    </div>
+    <div>
       <label style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="asnd"> Phát âm thanh</label>
       <div class="group" style="margin-top:6px">
         <button class="chip" id="atest" type="button">Thử thông báo</button>
@@ -132,6 +141,26 @@ tr.pick:hover td,tr.sel td{background:var(--grid)}
   </div>
   <div class="hint">Cảnh báo tính theo nến đã đóng. Trang phải đang mở. Muốn nhận khi tắt trang, dùng Telegram qua collector (xem README).</div>
   <div id="alog"></div>
+</details>
+
+<details class="set" id="ghSet">
+  <summary>Đồng bộ danh sách mã lên GitHub (để Telegram chỉ báo đúng mã bạn đang theo dõi)</summary>
+  <div class="hint" style="margin:8px 0">Collector trên GitHub đọc file <b>watchlist.json</b> và <b>alerts.json</b> trong repo. Nút bên dưới tự ghi hai file này mỗi khi bạn thêm, xoá mã hoặc đổi cài đặt cảnh báo. Cần một GitHub token chỉ có quyền ghi vào repo này.</div>
+  <div class="setgrid">
+    <label>GitHub token (fine-grained, quyền Contents: Read and write cho repo này)
+      <input type="password" id="ghTok" placeholder="github_pat_..." autocomplete="off"></label>
+    <label style="flex-direction:row;gap:6px;align-items:center;align-self:end"><input type="checkbox" id="ghAuto"> Tự đồng bộ khi có thay đổi</label>
+  </div>
+  <div class="group">
+    <button class="chip" id="ghNow" type="button">Đồng bộ ngay</button>
+    <a class="chip" id="ghNew" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">Tạo token</a>
+  </div>
+  <div class="hint" id="ghMsg" style="margin-top:8px"></div>
+  <ol class="hint" style="margin:6px 0 0;padding-left:18px">
+    <li>Bấm <b>Tạo token</b>, đặt tên, mục <b>Repository access</b> chọn <b>Only select repositories</b> và chọn repo này.</li>
+    <li>Mục <b>Permissions, Repository permissions</b>: <b>Contents</b> đặt <b>Read and write</b>. Bấm Generate token.</li>
+    <li>Dán token vào ô trên, bấm <b>Đồng bộ ngay</b>. Token chỉ lưu trong trình duyệt này, không đưa vào repo.</li>
+  </ol>
 </details>
 
 <details class="set" id="tgSet">
@@ -197,6 +226,15 @@ tr.pick:hover td,tr.sel td{background:var(--grid)}
 
 <main id="grid"></main>
 
+<section id="tradesWrap" class="hide" style="padding:16px;display:grid;gap:12px">
+  <div class="panel">
+    <div class="group" style="margin-bottom:8px"><h2 style="margin:0 12px 0 0">Lệnh do bộ tín hiệu tạo</h2><span class="hint" id="trUpd"></span></div>
+    <div id="trStats" class="hint" style="margin-bottom:8px"></div>
+    <table id="trTable"></table>
+    <div class="hint" style="margin-top:6px">Lệnh được tạo và theo dõi bởi collector trên GitHub (quét 5 phút/lần). Bấm một dòng để mở biểu đồ của lệnh.</div>
+  </div>
+</section>
+
 <section id="fundWrap" class="hide">
   <div class="panel">
     <div class="group" style="margin-bottom:10px">
@@ -243,6 +281,7 @@ const TFS = [{k:'1m',l:'1m'},{k:'5m',l:'5m'},{k:'15m',l:'15m'},{k:'30m',l:'30m'}
   {k:'4h',l:'4h'},{k:'1d',l:'1D'},{k:'1w',l:'1W'},{k:'1M',l:'1M'}];
 const TFSEC = {'1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'1d':86400,'1w':604800,'1M':2592000};
 const ATFS = ['5m','15m','30m','1h','4h','1d','1w','1M'];
+const TRADE_TFS = ['5m','15m','30m','1h','4h','1d'];
 const ATF_DEFAULT = ['15m','1h','4h','1d','1w','1M'];
 const EMAS = [10,20,50,100,200,610];
 const ECOL = {10:'#f5a623',20:'#e0653a',50:'#9b5de5',100:'#14a3c7',200:'#2f6fdb',610:'#8a949c'};
@@ -279,13 +318,15 @@ const S = {
   tok:store.get('tok',''), env:store.get('env','practice'), base:store.get('base','data/'), proxy:store.get('proxy',''),
   auto:true
 };
-const A = Object.assign({on:false,sound:true,pairs:['10/20','50/200'],tfs:ATF_DEFAULT.slice(),priceOn:true,priceEmas:[10,200],v:0},store.get('alert',{}));
-if((A.v||0)<2){A.tfs=ATF_DEFAULT.slice();A.priceOn=true;A.priceEmas=[10,200];A.v=2;store.set('alert',A)}
+const A = Object.assign({on:false,sound:true,pairs:['10/20','50/200'],tfs:ATF_DEFAULT.slice(),priceOn:true,priceEmas:[10,200],priceMinTf:'15m',
+  trade:{on:true,tfs:['15m','1h','4h','1d'],minScore:6},v:0},store.get('alert',{}));
+if((A.v||0)<3){A.tfs=ATF_DEFAULT.slice();A.priceOn=true;A.priceEmas=[10,200];A.priceMinTf='15m';A.trade={on:true,tfs:['15m','1h','4h','1d'],minScore:6};A.v=3;store.set('alert',A)}
+function saveA(){store.set('alert',A);scheduleSync()}
 const SLOW_TF=['1w','1M'];
 const F = Object.assign({q:'',ex:'all',mk:'all',sig:false},store.get('filter',{}));
 let LOG=store.get('alog',[]), SEEN=new Set(store.get('aseen',[])), unread=0;
 const $ = id => document.getElementById(id);
-const saveItems=()=>store.set('items3',S.items);
+const saveItems=()=>{store.set('items3',S.items);scheduleSync()};
 const cards = new Map();   // idx -> card state
 let runId=0, timer=null, fhChart=null, fSel=null;
 const CACHE = new Map();
@@ -354,6 +395,8 @@ const canon=s=>s.toUpperCase().replace(/=X$/,'').replace(/[^A-Z0-9]/g,'');
 function canonCrypto(s){let x=s.toUpperCase().replace(/[^A-Z0-9]/g,'');if(!/(USDT|USDC)$/.test(x))x+='USDT';return x}
 function okInst(sym,mk){const q=sym.endsWith('USDC')?'USDC':'USDT',b=sym.slice(0,-q.length);return mk==='perp'?`${b}-${q}-SWAP`:`${b}-${q}`}
 const isLive=it=>it.cat==='crypto'&&!!it.ex;
+const symKey=it=>it.cat==='crypto'?'crypto:'+canonCrypto(it.sym):it.cat+':'+canon(it.sym);
+const uniqSyms=list=>{const m=new Map();list.forEach(it=>{if(!m.has(symKey(it)))m.set(symKey(it),it)});return [...m.values()]};
 const ysym=it=>{
   const s=it.sym.trim().toUpperCase();
   if(it.cat==='forex'||it.cat==='gold'){
@@ -550,9 +593,18 @@ function decorate(st){
   const n=st.data.length,tf=st.tf;
   const pairs=PAIRS.filter(p=>A.pairs.includes(p.join('/')));
   const ev=findCrosses(st.data,st.em,pairs,Math.max(1,n-250),n-1);
-  st.cs.setMarkers(ev.map(e=>({
-    time:tmap(e.t,tf),position:e.dir==='up'?'belowBar':'aboveBar',
-    color:e.dir==='up'?cssv('--up'):cssv('--down'),shape:e.dir==='up'?'arrowUp':'arrowDown',text:`${e.f}/${e.s}`})));
+  const mk=ev.map(e=>({_i:e.i,time:tmap(e.t,tf),position:e.dir==='up'?'belowBar':'aboveBar',
+    color:e.dir==='up'?cssv('--up'):cssv('--down'),shape:e.dir==='up'?'arrowUp':'arrowDown',text:`${e.f}/${e.s}`}));
+  TRADES.filter(t=>t.sym_key===symKey(st.it)&&t.tf===tf).forEach(t=>{
+    const i0=tradeIdx(st.data,t.entry_t),lg=t.side==='long';
+    if(i0>=0)mk.push({_i:i0,time:tmap(st.data[i0].t,tf),position:lg?'belowBar':'aboveBar',color:'#3b82f6',shape:lg?'arrowUp':'arrowDown',text:`#${t.id} ${lg?'LONG':'SHORT'}`});
+    if(t.status==='closed'&&t.exit_t){
+      const i1=tradeIdx(st.data,t.exit_t);
+      if(i1>=0)mk.push({_i:i1,time:tmap(st.data[i1].t,tf),position:lg?'aboveBar':'belowBar',color:t.r>0.05?cssv('--up'):(t.r<-0.05?cssv('--down'):cssv('--muted')),shape:'circle',text:`#${t.id} ${t.result} ${t.r>=0?'+':''}${t.r}R`});
+    }
+  });
+  mk.sort((a,b)=>a._i-b._i);
+  st.cs.setMarkers(mk.map(({_i,...m})=>m));
   const bd=[];
   pairs.forEach(p=>{
     const last=ev.filter(e=>e.f===p[0]&&e.s===p[1]).pop();
@@ -704,11 +756,12 @@ function drawVP(st){
   const ctx=vc.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,pw,ph);
   if(S.vp)drawVPpart(ctx,st,pw);
   if(S.fib)drawFibPart(ctx,st,pw,ph);
+  drawTradesPart(ctx,st,pw,ph);
 }
 function vpTick(){
   cards.forEach(st=>{
     if(!st.vc)return;
-    let sig=S.vp+'|'+S.fib+'|'+st.box.clientWidth+'x'+st.box.clientHeight+'|'+st.data.length;
+    let sig=S.vp+'|'+S.fib+'|'+trVer+'|'+st.box.clientWidth+'x'+st.box.clientHeight+'|'+st.data.length;
     try{
       const r=st.chart.timeScale().getVisibleLogicalRange();
       const lastC=st.data[st.data.length-1];
@@ -728,6 +781,7 @@ function matchF(it){
 
 async function render(force){
   if(S.cat==='funding'){loadFunding();return}
+  if(S.cat==='trades'){loadTrades(true);return}
   if(force)CACHE.clear();
   const my=++runId;
   Live.reset();
@@ -797,7 +851,9 @@ async function loadChart(it,card,my,fresh){
   }
 }
 function refreshStatic(){
+  loadTrades();
   if(S.cat==='funding'){loadFunding();return}
+  if(S.cat==='trades')return;
   cards.forEach(st=>{if(!st.live)loadChart(st.it,st.card,runId,true)});
 }
 
@@ -854,12 +910,13 @@ function evalAlerts(it,tf,data,em,last){
   if(!A.on||last<2)return;
   const pairs=PAIRS.filter(p=>A.pairs.includes(p.join('/')));
   const from=Math.max(1,last-1);
+  const priceOk=A.priceOn&&(TFSEC[tf]||0)>=(TFSEC[A.priceMinTf]||900);       // giá cắt EMA: bỏ qua khung thấp hơn mức tối thiểu
   const evs=[...findCrosses(data,em,pairs,from,last).map(e=>({...e,kind:'ema'})),
-             ...(A.priceOn?priceCrosses(data,em,A.priceEmas,from,last):[])];
+             ...(priceOk?priceCrosses(data,em,A.priceEmas,from,last):[])];
   const now=Date.now()/1000,sec=TFSEC[tf]||3600;
   for(const e of evs){
     const tag=e.kind==='price'?'P'+e.n:e.f+'/'+e.s;
-    const key=`${itemKey(it)}|${tf}|${tag}|${e.dir}|${e.t}`;
+    const key=`${symKey(it)}|${tf}|${tag}|${e.dir}|${e.t}`;
     if(SEEN.has(key))continue;
     SEEN.add(key);
     if(e.t>=now-2*sec)fire({it,tf,...e,price:data[e.i].c});
@@ -886,11 +943,11 @@ async function scanTick(){
       const sec=TFSEC[tf],st=scanState[tf]||(scanState[tf]={b:-1,o:0});
       const jobs=[];
       if(SLOW_TF.includes(tf)){                       // tuần/tháng: kiểm tra định kỳ 10 phút
-        if(now-st.o>=600){st.o=now;S.items.forEach(it=>jobs.push([it,tf]))}
+        if(now-st.o>=600){st.o=now;uniqSyms(S.items).forEach(it=>jobs.push([it,tf]))}
       }else{
         const b=Math.floor(now/sec);
-        if(st.b!==b&&now-b*sec>=3){st.b=b;S.items.filter(isLive).forEach(it=>jobs.push([it,tf]))}
-        if(now-st.o>=300){st.o=now;S.items.filter(it=>!isLive(it)).forEach(it=>jobs.push([it,tf]))}
+        if(st.b!==b&&now-b*sec>=3){st.b=b;uniqSyms(S.items).filter(isLive).forEach(it=>jobs.push([it,tf]))}
+        if(now-st.o>=300){st.o=now;uniqSyms(S.items).filter(it=>!isLive(it)).forEach(it=>jobs.push([it,tf]))}
       }
       await pool(jobs,3,([it,t])=>scanOne(it,t));
     }
@@ -1144,16 +1201,16 @@ function renderFundControls(){
 
 /* ================= điều khiển ================= */
 function renderControls(){
-  $('cats').innerHTML=[['all','Tất cả'],...Object.entries(CATS).map(([k,v])=>[k,v.label]),['funding','Funding']]
+  $('cats').innerHTML=[['all','Tất cả'],...Object.entries(CATS).map(([k,v])=>[k,v.label]),['trades','Lệnh'],['funding','Funding']]
     .map(([k,l])=>`<button class="chip ${S.cat===k?'on':''}" data-cat="${k}">${l}</button>`).join('');
   $('tfs').innerHTML=TFS.map(t=>`<button class="chip ${S.tf===t.k?'on':''}" data-tf="${t.k}">${t.l}</button>`).join('');
   $('emaG').innerHTML='<label class="sub">EMA</label>'+EMAS.map(n=>
     `<button class="chip ${S.emaOn.includes(n)?'on':''}" data-ema="${n}"><span class="dot" style="background:${ECOL[n]}"></span>${n}</button>`).join('');
   $('vpBtn').classList.toggle('on',S.vp);$('fibBtn').classList.toggle('on',S.fib);
   $('cols').value=S.cols;document.documentElement.style.setProperty('--cols',S.cols);
-  const f=S.cat==='funding';
-  ['tfs','emaG','vpBtn','fibBtn','filters'].forEach(id=>$(id).classList.toggle('hide',f));
-  $('grid').classList.toggle('hide',f);$('fundWrap').classList.toggle('hide',!f);
+  const f=S.cat==='funding',tr=S.cat==='trades';
+  ['tfs','emaG','vpBtn','fibBtn','filters'].forEach(id=>$(id).classList.toggle('hide',f||tr));
+  $('grid').classList.toggle('hide',f||tr);$('fundWrap').classList.toggle('hide',!f);$('tradesWrap').classList.toggle('hide',!tr);
   $('fq').value=F.q;$('fex').value=F.ex;$('fmk').value=F.mk;$('fsig').checked=F.sig;
   $('apairs').innerHTML=PAIRS.map(p=>{const k=p.join('/');
     return `<button class="chip ${A.pairs.includes(k)?'on':''}" data-ap="${k}">EMA ${k}</button>`}).join('');
@@ -1161,6 +1218,10 @@ function renderControls(){
   $('apprice').innerHTML=`<button class="chip ${A.priceOn?'on':''}" data-appon="1">${A.priceOn?'Đang bật':'Đang tắt'}</button>`+
     EMAS.map(n=>`<button class="chip ${A.priceEmas.includes(n)?'on':''}" data-ape="${n}"><span class="dot" style="background:${ECOL[n]}"></span>EMA${n}</button>`).join('');
   $('asnd').checked=A.sound;
+  $('apmin').innerHTML=ATFS.slice(0,6).map(t=>`<option value="${t}" ${A.priceMinTf===t?'selected':''}>${t==='1d'?'1D':t} trở lên</option>`).join('');
+  $('atrade').innerHTML=`<button class="chip ${A.trade.on?'on':''}" data-ton="1">${A.trade.on?'Đang bật':'Đang tắt'}</button>`+
+    TRADE_TFS.map(t=>`<button class="chip ${A.trade.tfs.includes(t)?'on':''}" data-ttf="${t}">${t==='1d'?'1D':t}</button>`).join('');
+  $('atmin').innerHTML=[4,5,6,7,8].map(n=>`<option value="${n}" ${A.trade.minScore===n?'selected':''}>${n}/10${n===6?' (mặc định)':''}</option>`).join('');
   updateAdd();updateBell();
 }
 function updateAdd(){
@@ -1192,23 +1253,23 @@ $('cols').onchange=()=>{S.cols=+$('cols').value;store.set('cols',S.cols);documen
 $('reload').onclick=()=>render(true);
 $('auto').onclick=()=>{S.auto=!S.auto;$('auto').textContent='Tự làm mới: '+(S.auto?'bật':'tắt');$('auto').classList.toggle('on',S.auto)};
 $('bell').onclick=()=>{
-  A.on=!A.on;store.set('alert',A);unread=0;
+  A.on=!A.on;saveA();unread=0;
   if(A.on){try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission()}catch(e){}beep();scanTick()}
   updateBell();
 };
 $('alertSet').addEventListener('toggle',()=>{if($('alertSet').open){unread=0;updateBell();renderLog()}});
 $('apairs').onclick=e=>{const b=e.target.closest('[data-ap]');if(!b)return;const k=b.dataset.ap;
-  A.pairs=A.pairs.includes(k)?A.pairs.filter(x=>x!==k):[...A.pairs,k];store.set('alert',A);renderControls();cards.forEach(decorate)};
+  A.pairs=A.pairs.includes(k)?A.pairs.filter(x=>x!==k):[...A.pairs,k];saveA();renderControls();cards.forEach(decorate)};
 $('atfs').onclick=e=>{const b=e.target.closest('[data-atf]');if(!b)return;const k=b.dataset.atf;
-  A.tfs=A.tfs.includes(k)?A.tfs.filter(x=>x!==k):[...A.tfs,k];store.set('alert',A);renderControls()};
+  A.tfs=A.tfs.includes(k)?A.tfs.filter(x=>x!==k):[...A.tfs,k];saveA();renderControls()};
 $('apprice').onclick=e=>{
   const o=e.target.closest('[data-appon]');
   if(o)A.priceOn=!A.priceOn;
   const b=e.target.closest('[data-ape]');
   if(b){const n=+b.dataset.ape;A.priceEmas=A.priceEmas.includes(n)?A.priceEmas.filter(x=>x!==n):[...A.priceEmas,n].sort((x,y)=>x-y)}
-  if(o||b){store.set('alert',A);renderControls()}
+  if(o||b){saveA();renderControls()}
 };
-$('asnd').onchange=()=>{A.sound=$('asnd').checked;store.set('alert',A)};
+$('asnd').onchange=()=>{A.sound=$('asnd').checked;saveA()};
 $('atest').onclick=()=>{
   try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission()}catch(e){}
   toast('Thử thông báo: EMA50 cắt lên EMA200','up');notify('Thử thông báo');beep();
@@ -1254,7 +1315,8 @@ function ghRepo(){
   return m&&seg?{owner:m[1],repo:seg}:null;
 }
 function alertsJson(){
-  return JSON.stringify({pairs:A.pairs.map(p=>p.split('/').map(Number)),price_emas:A.priceOn?A.priceEmas:[],tfs:A.tfs},null,2);
+  return JSON.stringify({pairs:A.pairs.map(p=>p.split('/').map(Number)),price_emas:A.priceOn?A.priceEmas:[],price_min_tf:A.priceMinTf,tfs:A.tfs,
+    trade:{on:A.trade.on,tfs:A.trade.tfs,min_score:A.trade.minScore,expiry_candles:80}},null,2);
 }
 async function tgCall(method,body){
   const tok=$('tgTok').value.trim();
@@ -1296,6 +1358,147 @@ $('tgCopy').onclick=async()=>{
     $('tgActions').href=`https://github.com/${g.owner}/${g.repo}/actions`;
   }else{$('tgSecret').classList.add('hide');$('tgActions').classList.add('hide')}
 })();
+/* ================= LỆNH (do collector tạo) ================= */
+let TRADES=[],TR_META={},trVer=0,TSEEN=store.get('tseen',null);
+function tradeIdx(d,t){
+  let lo=0,hi=d.length-1,ans=-1;
+  while(lo<=hi){const m=(lo+hi)>>1;if(d[m].t>=t){ans=m;hi=m-1}else lo=m+1}
+  return ans;
+}
+const RES_LABEL={TP2:'Đạt TP2',SL:'Chạm SL',BE:'Hoà vốn',EXPIRED:'Hết hạn'};
+function tradeStatus(t){return t.status==='open'?'Đang mở':t.status==='tp1'?'Đã TP1':(RES_LABEL[t.result]||t.result)}
+function tradeText(t,kind){
+  const base=`#${t.id} ${t.side==='long'?'LONG':'SHORT'} ${t.name} ${t.tf}`;
+  if(kind==='new')return `Lệnh mới ${base}: Entry ${fmt(t.entry)}, SL ${fmt(t.sl)}, TP1 ${fmt(t.tp1)}, TP2 ${fmt(t.tp2)}`;
+  if(kind==='tp1')return `${base} đạt TP1, dời SL về Entry`;
+  return `${base} ${tradeStatus(t).toLowerCase()}: ${t.r>=0?'+':''}${t.r}R`;
+}
+function notifyTrades(){
+  const cur={};TRADES.forEach(t=>cur[t.id]=t.status+':'+(t.result||''));
+  if(TSEEN===null){TSEEN=cur;store.set('tseen',cur);return}
+  TRADES.forEach(t=>{
+    if(TSEEN[t.id]===cur[t.id])return;
+    if(A.on){
+      const kind=TSEEN[t.id]===undefined?(t.status==='closed'?'close':'new'):(t.status==='tp1'?'tp1':'close');
+      const txt=tradeText(t,kind),dir=kind==='close'?(t.r>0.05?'up':t.r<-0.05?'down':''):(t.side==='long'?'up':'down');
+      toast(txt,dir);notify(txt);beep();
+    }
+  });
+  TSEEN=cur;store.set('tseen',cur);
+}
+async function loadTrades(force){
+  if(!S.base||location.protocol==='file:')return;
+  try{
+    const r=await fetchT(`${S.base}trades.json?_=${Date.now()}`,null,8000);
+    if(!r.ok){if(force&&$('trUpd'))$('trUpd').textContent='Chưa có file data/trades.json (workflow alerts-fast chưa tạo lệnh nào)';TRADES=[];renderTrades();return}
+    const j=await r.json();
+    TRADES=j.trades||[];TR_META=j;trVer++;
+    notifyTrades();
+    cards.forEach(st=>{try{decorate(st)}catch(e){}st.sig=''});
+    renderTrades();
+  }catch(e){if(force&&$('trUpd'))$('trUpd').textContent='Không đọc được trades.json: '+e.message}
+}
+function drawTradesPart(ctx,st,pw,ph){
+  const sk=symKey(st.it),list=TRADES.filter(t=>t.sym_key===sk&&t.tf===st.tf);
+  if(!list.length)return;
+  const ts=st.chart.timeScale(),cs=st.cs,d=st.data,up=cssv('--up'),dn=cssv('--down'),bl='#3b82f6';
+  ctx.font='11px sans-serif';
+  list.slice(-12).forEach(t=>{
+    const i0=tradeIdx(d,t.entry_t);if(i0<0)return;
+    let x0=ts.logicalToCoordinate(i0);x0=Math.max(0,x0==null?0:x0);
+    let x1=pw;
+    if(t.status==='closed'&&t.exit_t){
+      const i1=tradeIdx(d,t.exit_t),xx=i1>=0?ts.logicalToCoordinate(i1):null;
+      if(xx!=null)x1=Math.min(pw,Math.max(x0+10,xx));
+    }
+    if(x0>=pw)return;
+    const yE=cs.priceToCoordinate(t.entry),yS=cs.priceToCoordinate(t.sl),y1=cs.priceToCoordinate(t.tp1),y2=cs.priceToCoordinate(t.tp2);
+    if(yE==null||yS==null||y2==null)return;
+    ctx.fillStyle=rgba(dn,.10);ctx.fillRect(x0,Math.min(yE,yS),x1-x0,Math.abs(yS-yE));
+    ctx.fillStyle=rgba(up,.10);ctx.fillRect(x0,Math.min(yE,y2),x1-x0,Math.abs(y2-yE));
+    const hit1=t.status==='tp1'||(t.status==='closed'&&(t.result==='TP2'||t.result==='BE')),hit2=t.result==='TP2';
+    const ln=(y,col,dash,label)=>{
+      if(y==null)return;
+      ctx.strokeStyle=col;ctx.lineWidth=1.3;ctx.setLineDash(dash);
+      ctx.beginPath();ctx.moveTo(x0,y);ctx.lineTo(x1,y);ctx.stroke();ctx.setLineDash([]);
+      ctx.fillStyle=col;ctx.fillText(label,x0+4,y-3);
+    };
+    ln(yE,bl,[],`#${t.id} ${t.side==='long'?'LONG':'SHORT'} ${fmt(t.entry)}`);
+    ln(yS,dn,[5,3],`SL ${fmt(t.sl)}${t.result==='SL'?' ✕':''}`);
+    ln(y1,up,[5,3],`TP1 ${fmt(t.tp1)}${hit1?' ✓':''}`);
+    ln(y2,up,[2,3],`TP2 ${fmt(t.tp2)}${hit2?' ✓':''}`);
+    if(t.status==='closed'){
+      const yx=cs.priceToCoordinate(t.exit_price);
+      if(yx!=null){ctx.fillStyle=t.r>0.05?up:(t.r<-0.05?dn:cssv('--muted'));ctx.fillText(`${RES_LABEL[t.result]||t.result} ${t.r>=0?'+':''}${t.r}R`,Math.max(4,x1-90),yx-4)}
+    }
+  });
+}
+function renderTrades(){
+  if(!$('trTable'))return;
+  const st=TR_META.stats||{total:0,open:0,win:0,loss:0,be:0,r:0};
+  $('trUpd').textContent=TR_META.updated?'Cập nhật '+new Date(TR_META.updated).toLocaleString('vi-VN'):'';
+  const wr=(st.win+st.loss)?Math.round(st.win/(st.win+st.loss)*100):0;
+  $('trStats').innerHTML=`Tổng <b>${st.total}</b> lệnh · đang mở <b>${st.open}</b> · thắng <b>${st.win}</b> · thua <b>${st.loss}</b> · hoà <b>${st.be}</b> · tỷ lệ thắng <b>${wr}%</b> · tổng <b class="${st.r>=0?'up':'down'}">${st.r>=0?'+':''}${(+st.r).toFixed(2)}R</b>`;
+  const rows=[...TRADES].sort((a,b)=>b.id.localeCompare(a.id));
+  if(!rows.length){$('trTable').innerHTML='<tr><td>Chưa có lệnh nào.</td></tr>';return}
+  $('trTable').innerHTML='<tr><th>Lệnh</th><th>Cặp</th><th>Khung</th><th>Loại</th><th>Giờ vào</th><th>Entry</th><th>SL</th><th>TP1</th><th>TP2</th><th>Điểm</th><th>Trạng thái</th><th>Kết quả</th></tr>'+
+    rows.map(t=>{
+      const lg=t.side==='long',when=new Date((t.entry_t+(TFSEC[t.tf]||0))*1000).toLocaleString('vi-VN',{hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit'});
+      const res=t.status==='closed'?`<span class="${t.r>0.05?'up':t.r<-0.05?'down':''}">${t.r>=0?'+':''}${t.r}R</span>`:'–';
+      return `<tr class="pick" data-name="${t.name}" data-tf="${t.tf}"><td><b>#${t.id}</b></td><td>${t.name}</td><td>${t.tf==='1d'?'1D':t.tf}</td>
+        <td class="${lg?'up':'down'}">${lg?'LONG':'SHORT'}</td><td>${when}</td><td>${fmt(t.entry)}</td><td>${fmt(t.sl)}</td><td>${fmt(t.tp1)}</td><td>${fmt(t.tp2)}</td>
+        <td>${t.score}/10</td><td>${tradeStatus(t)}</td><td>${res}</td></tr>`}).join('');
+}
+$('trTable').onclick=e=>{
+  const r=e.target.closest('tr.pick');if(!r)return;
+  S.cat='all';F.q=r.dataset.name;store.set('filter',F);S.tf=r.dataset.tf;store.set('cat',S.cat);store.set('tf',S.tf);
+  renderControls();render();
+};
+
+/* ================= đồng bộ watchlist.json và alerts.json lên GitHub ================= */
+const GH={tok:store.get('ghtok',''),auto:store.get('ghauto',false)};
+const b64=str=>btoa(unescape(encodeURIComponent(str)));
+async function ghPut(path,content){
+  const g=ghRepo();
+  if(!g)throw new Error('trang không chạy trên github.io nên không biết repo nào');
+  if(!GH.tok)throw new Error('chưa nhập GitHub token');
+  const api=`https://api.github.com/repos/${g.owner}/${g.repo}/contents/${path}`;
+  const hd={Authorization:'Bearer '+GH.tok,Accept:'application/vnd.github+json'};
+  let sha;
+  const r=await fetchT(api,{headers:hd},12000);
+  if(r.ok){
+    const j=await r.json();sha=j.sha;
+    if(j.content&&atob(j.content.replace(/\n/g,''))===unescape(encodeURIComponent(content)))return 'same';
+  }else if(r.status!==404)throw new Error('GitHub '+r.status+(r.status===401||r.status===403?' (token sai hoặc thiếu quyền Contents: Read and write)':''));
+  const body={message:'sync '+path+' từ trang web',content:b64(content)};if(sha)body.sha=sha;
+  const w=await fetchT(api,{method:'PUT',headers:{...hd,'Content-Type':'application/json'},body:JSON.stringify(body)},15000);
+  if(!w.ok){let m='';try{m=(await w.json()).message}catch(e){}throw new Error('GitHub '+w.status+(m?': '+m:''))}
+  return 'ok';
+}
+let syncTimer=null;
+function scheduleSync(){if(!GH||!GH.auto||!GH.tok)return;clearTimeout(syncTimer);syncTimer=setTimeout(syncRepo,4000)}
+async function syncRepo(){
+  const msg=$('ghMsg');msg.textContent='Đang đồng bộ…';
+  try{
+    const a=await ghPut('watchlist.json',JSON.stringify(S.items,null,2)+'\n');
+    const b=await ghPut('alerts.json',alertsJson()+'\n');
+    msg.textContent=`Đã đồng bộ lúc ${hhmm(Date.now())} · danh sách mã: ${a==='same'?'không đổi':'đã cập nhật'} · cài đặt cảnh báo: ${b==='same'?'không đổi':'đã cập nhật'}`;
+  }catch(e){msg.textContent='Lỗi đồng bộ: '+e.message}
+}
+$('ghTok').value=GH.tok;$('ghAuto').checked=GH.auto;
+$('ghNew').href='https://github.com/settings/personal-access-tokens/new';
+$('ghTok').onchange=()=>{GH.tok=$('ghTok').value.trim();store.set('ghtok',GH.tok)};
+$('ghAuto').onchange=()=>{GH.auto=$('ghAuto').checked;store.set('ghauto',GH.auto);if(GH.auto)scheduleSync()};
+$('ghNow').onclick=()=>{GH.tok=$('ghTok').value.trim();store.set('ghtok',GH.tok);syncRepo()};
+$('apmin').onchange=()=>{A.priceMinTf=$('apmin').value;saveA()};
+$('atrade').onclick=e=>{
+  const o=e.target.closest('[data-ton]'),b=e.target.closest('[data-ttf]');
+  if(o)A.trade.on=!A.trade.on;
+  if(b){const k=b.dataset.ttf;A.trade.tfs=A.trade.tfs.includes(k)?A.trade.tfs.filter(x=>x!==k):[...A.trade.tfs,k]}
+  if(o||b){saveA();renderControls()}
+};
+$('atmin').onchange=()=>{A.trade.minScore=+$('atmin').value;saveA()};
+
 async function diag(){
   const out=$('diag');out.innerHTML='<div class="hint">Đang kiểm tra (tối đa 10 giây mỗi mục)…</div>';
   const now=Math.floor(Date.now()/1000);
@@ -1330,7 +1533,7 @@ $('sDiag').onclick=diag;
 window.addEventListener('focus',()=>{unread=0;updateBell()});
 
 function boot(){
-  loadSettings();renderFundControls();renderControls();renderLog();render();
+  loadSettings();renderFundControls();renderControls();renderLog();render();loadTrades(true);
   setInterval(vpTick,150);
   setInterval(()=>{if(S.auto)refreshStatic()},60000);
   setInterval(scanTick,10000);setTimeout(scanTick,3000);
