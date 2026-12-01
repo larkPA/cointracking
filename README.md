@@ -1,6 +1,7 @@
 # coin-tracking
 
 - `charts.html`: trang biểu đồ (crypto và vàng cập nhật tức thời bằng WebSocket)
+- `alerts.json`: cặp EMA, EMA để báo giá cắt và các khung giờ cảnh báo (xuất từ mục Telegram trên trang)
 - `watchlist.json`: danh sách mã collector quét (dùng nút "Sao chép watchlist.json" trên trang để lấy bản mới)
 - `collector/fetch_data.py`: thu nến, tính EMA, gửi cảnh báo Telegram
 - `.github/workflows/alerts-fast.yml`: crypto + vàng, 5 phút/lần, chỉ cảnh báo (không ghi dữ liệu)

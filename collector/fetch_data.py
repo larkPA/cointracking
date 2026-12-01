@@ -33,7 +33,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
       "Accept": "application/json,text/plain,*/*"}
-PAIRS = [(10, 20), (50, 200)]
+DEFAULT_CFG = {"pairs": [[10, 20], [50, 200]], "price_emas": [10, 200], "tfs": ["15m", "1h", "4h", "1d", "1w", "1M"]}
+CFG = dict(DEFAULT_CFG)
+try:                                    # alerts.json (xuất từ trang web) quyết định cặp EMA, EMA giá và khung giờ
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "alerts.json"), encoding="utf-8") as _f:
+        CFG.update(json.load(_f))
+except Exception:  # noqa: BLE001
+    pass
+PAIRS = [tuple(p) for p in CFG["pairs"]]
 SEC = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800, "1M": 2592000}
 SPAN = {"1m": 5, "5m": 30, "15m": 60, "30m": 90, "1h": 90, "4h": 90, "1d": 3650, "1w": 7300, "1M": 9000}
 DAY = 86400
@@ -292,6 +299,31 @@ def find_crosses(candles, lookback=2):
     return res
 
 
+def find_price_crosses(candles, lookback=2):
+    """Giá đóng cửa cắt lên/xuống EMA n ở `lookback` nến đã đóng gần nhất."""
+    closed = candles[:-1]
+    closes = [c[4] for c in closed]
+    res = []
+    for n in CFG["price_emas"]:
+        if len(closed) < n + 2:
+            continue
+        a = ema(closes, n)
+        for i in range(max(1, len(closed) - lookback), len(closed)):
+            if a[i] is None or a[i - 1] is None:
+                continue
+            d0, d1 = closes[i - 1] - a[i - 1], closes[i] - a[i]
+            if d0 <= 0 < d1:
+                res.append((n, "up", closed[i][0], closed[i][4]))
+            elif d0 >= 0 > d1:
+                res.append((n, "down", closed[i][0], closed[i][4]))
+    return res
+
+
+def due(tf, now):
+    """Khung 5m/15m/30m quét mọi lượt; khung từ 1h trở lên chỉ quét 15 phút đầu mỗi giờ (nến đóng đúng giờ UTC)."""
+    return tf in ("1m", "5m", "15m", "30m") or time.gmtime(now).tm_min < 15
+
+
 def send_telegram(text):
     if not TG_TOKEN or not TG_CHAT:
         print("[chưa cấu hình Telegram]", text)
@@ -313,7 +345,7 @@ def main():
     args = ap.parse_args()
 
     tfs_write = [] if args.alerts_only else split_env("TFS", "15m,1h,4h,1d,1w")
-    tfs_alert = split_env("ALERT_TFS", "15m,1h,4h,1d")
+    tfs_alert = split_env("ALERT_TFS", ",".join(CFG["tfs"]))
     cats = {c.strip() for c in args.cats.split(",") if c.strip()}
     no_alert = {c.strip() for c in args.no_alert_cats.split(",") if c.strip()}
 
@@ -337,7 +369,7 @@ def main():
     failed = 0
     for it in items:
         key = item_key(it)
-        for tf in dict.fromkeys(tfs_write + tfs_alert):
+        for tf in dict.fromkeys(tfs_write + [t for t in tfs_alert if due(t, now)]):
             try:
                 candles, src = fetch(it, tf)
                 candles = sorted({c[0]: c for c in candles}.values())
@@ -347,16 +379,21 @@ def main():
                     with open(os.path.join(OUT, f"{key}_{tf}.json"), "w", encoding="utf-8") as f:
                         json.dump({"updated": now_iso, "source": src, "candles": candles}, f, separators=(",", ":"))
                 if tf in tfs_alert and it["cat"] not in no_alert:
-                    for fa, sl, d, t, price in find_crosses(candles):
-                        k = f"{key}|{tf}|{fa}/{sl}|{d}|{t}"
+                    events = [(f"{fa}/{sl}", d, t, price,
+                               f"EMA{fa} {'cắt lên (golden cross)' if d == 'up' else 'cắt xuống (death cross)'} EMA{sl}")
+                              for fa, sl, d, t, price in find_crosses(candles)]
+                    events += [(f"P{n}", d, t, price, f"giá {'vượt lên trên' if d == 'up' else 'xuống dưới'} EMA{n}")
+                               for n, d, t, price in find_price_crosses(candles)]
+                    for tag, d, t, price, what in events:
+                        k = f"{key}|{tf}|{tag}|{d}|{t}"
                         if k in seen_set:
                             continue
                         seen_set.add(k)
                         changed = True
                         if t >= now - 3 * SEC[tf]:       # chỉ báo tín hiệu còn mới
                             vn = datetime.fromtimestamp(t + SEC[tf], timezone(timedelta(hours=7))).strftime("%H:%M %d/%m")
-                            icon, verb = ("🟢", "cắt lên (golden cross)") if d == "up" else ("🔴", "cắt xuống (death cross)")
-                            send_telegram(f"{icon} {title(it)} {tf}: EMA{fa} {verb} EMA{sl}\nGiá {price:g} · nến đóng lúc {vn} (giờ VN)")
+                            icon = "🟢" if d == "up" else "🔴"
+                            send_telegram(f"{icon} {title(it)} {tf}: {what}\nGiá {price:g} · nến đóng lúc {vn} (giờ VN)")
                 print(f"ok   {key} {tf} {len(candles)} nến ({src})")
             except Exception as e:  # noqa: BLE001
                 failed += 1
