@@ -25,20 +25,33 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
       "Accept": "application/json,text/plain,*/*"}
+DEFAULT_FILTERS = {                      # mode: off = không dùng, score = cộng điểm, required = bắt buộc
+    "trend": {"mode": "required", "min": 2},
+    "fib": {"mode": "required", "min": 0.30, "max": 0.80},
+    "candle": {"mode": "required"},
+    "ema": {"mode": "score"},
+    "vp": {"mode": "score"},
+    "volume": {"mode": "score"},
+    "rr": {"mode": "required", "min": 1.0},
+}
 DEFAULT_CFG = {
     "pairs": [[10, 20], [50, 200]],
     "price_emas": [10, 200],
     "price_min_tf": "15m",                  # báo giá cắt EMA chỉ từ khung này trở lên
     "tfs": ["15m", "1h", "4h", "1d", "1w", "1M"],
-    "trade": {"on": True, "tfs": ["15m", "1h", "4h", "1d"], "min_score": 6, "expiry_candles": 80},
+    "trade": {"on": True, "tfs": ["15m", "1h", "4h", "1d"], "min_score": 6, "expiry_candles": 80,
+              "sl_atr": 0.3, "tp2_ext": 0.618, "filters": DEFAULT_FILTERS},
 }
 CFG = json.loads(json.dumps(DEFAULT_CFG))
 try:                                    # alerts.json (xuất từ trang web) ghi đè mặc định
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "alerts.json"), encoding="utf-8") as _f:
         _c = json.load(_f)
     _t = _c.pop("trade", {})
+    _flt = _t.pop("filters", {})
     CFG.update(_c)
     CFG["trade"].update(_t)
+    for _k, _v in _flt.items():
+        CFG["trade"]["filters"].setdefault(_k, {}).update(_v)
 except Exception:  # noqa: BLE001
     pass
 PAIRS = [tuple(p) for p in CFG["pairs"]]
@@ -239,12 +252,30 @@ def vndirect(sym, tf):
     return aggregate(out, 4 * 3600) if tf == "4h" else out
 
 
+def tcbs(sym, tf):
+    res = {"1m": "1", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "60", "1d": "D", "1w": "W", "1M": "M"}[tf]
+    s_ = sym.strip().upper()
+    typ = "index" if s_ in VN_INDEX else "stock"
+    d = get_json(f"https://apipubaws.tcbs.com.vn/stock-insight/v1/stock/bars-long-term?ticker={s_}&type={typ}&resolution={res}&to={int(time.time())}&countBack=1000")
+    rows = d.get("data") or []
+    if not rows:
+        raise ValueError("TCBS không có dữ liệu " + s_)
+    out = []
+    for r in rows:
+        t = int(datetime.fromisoformat(str(r["tradingDate"]).replace("Z", "+00:00")).timestamp())
+        out.append([t, r["open"], r["high"], r["low"], r["close"], r.get("volume") or 0])
+    return aggregate(out, 4 * 3600) if tf == "4h" else out
+
+
 def fetch_static(cat, sym, tf):
-    if cat == "vn":
-        try:
-            return dnse(sym, tf), "DNSE"
-        except Exception:  # noqa: BLE001
-            return vndirect(sym, tf), "VNDirect"
+    if cat == "vn":                                         # nguồn trong nước: VNDirect, TCBS, DNSE
+        errs = []
+        for name, fn in (("VNDirect", vndirect), ("TCBS", tcbs), ("DNSE", dnse)):
+            try:
+                return fn(sym, tf), name
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{name}: {e}")
+        raise RuntimeError(" | ".join(errs))
     if cat in ("forex", "gold") and OANDA_TOKEN:
         try:
             return oanda(sym, tf), "OANDA"
@@ -399,15 +430,13 @@ def trend_label(s):
 # ====================================================================
 # Bộ logic tín hiệu lệnh
 # ====================================================================
-MAX_SCORE = 10
+def analyze(closed, T):
+    """Tìm tín hiệu vào lệnh ở nến đã đóng cuối cùng của `closed`.
 
-
-def analyze(closed, min_score):
-    """Tìm tín hiệu vào lệnh ở nến đã đóng cuối cùng.
-
-    Ý tưởng: thuận xu hướng, chờ giá hồi về vùng Fibonacci 0.382-0.786 của sóng gần nhất,
-    nến đảo chiều xác nhận, rồi chấm điểm hợp lưu với EMA và Volume Profile.
+    Thuận cấu trúc sóng (ZigZag): giá hồi về vùng Fibonacci của sóng gần nhất, có nến xác nhận.
+    Mỗi yếu tố trong T["filters"] có chế độ off / score / required (xem DEFAULT_FILTERS).
     """
+    F = T["filters"]
     n = len(closed)
     if n < 120:
         return None
@@ -420,94 +449,115 @@ def analyze(closed, min_score):
     if len(piv) < 3:
         return None
     last = n - 1
+    aa, bb, pb = piv[-3], piv[-2], piv[-1]
+    if pb["k"] == "L" and bb["k"] == "H" and aa["k"] == "L":
+        side = "long"
+    elif pb["k"] == "H" and bb["k"] == "L" and aa["k"] == "H":
+        side = "short"
+    else:
+        return None
+    sg = 1 if side == "long" else -1
+    leg = abs(bb["p"] - aa["p"])
+    if leg < 2.5 * a:
+        return None
+    r = (bb["p"] - pb["p"]) * sg / leg                      # độ sâu hồi
+    fb = F["fib"]
+    lo, hi = (fb["min"], fb["max"]) if fb["mode"] == "required" else (0.10, 0.95)
+    if not lo <= r <= hi or last - pb["i"] > 3:
+        return None
     t_s = trend_score(closes, em, piv)
-    best = None
-    for side in ("long", "short"):
-        sg = 1 if side == "long" else -1
-        if sg * t_s < 2:                                   # chỉ đánh thuận xu hướng
-            continue
-        want = "L" if side == "long" else "H"
-        pb, bb, aa = piv[-1], piv[-2], piv[-3]
-        if pb["k"] != want or bb["k"] == want or aa["k"] != want:
-            continue
-        leg = abs(bb["p"] - aa["p"])
-        if leg < 2.5 * a:
-            continue
-        r = (bb["p"] - pb["p"]) * sg / leg                  # độ sâu hồi
-        if not 0.30 <= r <= 0.80 or last - pb["i"] > 3:
-            continue
-        t, o, h, l, cl, v = closed[last]
-        rng = (h - l) or 1e-12
-        prev = closed[last - 1]
-        if side == "long":
-            pin = (cl - l) / rng >= 0.6 and cl > o
-            engulf = prev[4] < prev[1] and cl >= prev[1] and o <= prev[4] and cl > o
-        else:
-            pin = (h - cl) / rng >= 0.6 and cl < o
-            engulf = prev[4] > prev[1] and cl <= prev[1] and o >= prev[4] and cl < o
-        if not (pin or engulf):
-            continue
-        entry = cl
-        sl = pb["p"] - sg * 0.3 * a
-        risk = abs(entry - sl)
-        if risk <= 0 or risk > 8 * a:
-            continue
-        tp1 = bb["p"]
-        tp2 = bb["p"] + sg * 0.618 * leg
-        if (tp1 - entry) * sg <= 0:
-            continue
-        rr1, rr2 = (tp1 - entry) * sg / risk, (tp2 - entry) * sg / risk
-        if rr1 < 1.0:
-            continue
-        # ---- chấm điểm hợp lưu ----
-        score, why = 0, []
-        s_abs = abs(t_s)
-        pts = 2 if s_abs >= 4 else 1
-        score += pts
-        why.append(f"Xu hướng {'tăng' if side == 'long' else 'giảm'} ({t_s:+d}/5), giao dịch thuận xu hướng")
+    if F["trend"]["mode"] == "required" and sg * t_s < F["trend"]["min"]:
+        return None
+    t, o, h, l, cl, v = closed[last]
+    rng = (h - l) or 1e-12
+    prev = closed[last - 1]
+    if side == "long":
+        pin = (cl - l) / rng >= 0.6 and cl > o
+        engulf = prev[4] < prev[1] and cl >= prev[1] and o <= prev[4] and cl > o
+    else:
+        pin = (h - cl) / rng >= 0.6 and cl < o
+        engulf = prev[4] > prev[1] and cl <= prev[1] and o >= prev[4] and cl < o
+    if F["candle"]["mode"] == "required" and not (pin or engulf):
+        return None
+    entry = cl
+    sl = pb["p"] - sg * T["sl_atr"] * a
+    risk = abs(entry - sl)
+    if risk <= 0 or risk > 8 * a:
+        return None
+    tp1 = bb["p"]
+    tp2 = bb["p"] + sg * T["tp2_ext"] * leg
+    if (tp1 - entry) * sg <= 0:
+        return None
+    rr1, rr2 = (tp1 - entry) * sg / risk, (tp2 - entry) * sg / risk
+    if F["rr"]["mode"] == "required" and rr1 < F["rr"]["min"]:
+        return None
+    # ---- chấm điểm hợp lưu (mỗi yếu tố ở chế độ off thì không tính, kể cả điểm tối đa) ----
+    score, mx, why = 0, 0, []
+    ts_ = sg * t_s
+    if F["trend"]["mode"] != "off":
+        mx += 2
+        if ts_ >= 2:
+            score += 2 if ts_ >= 4 else 1
+            why.append(f"Xu hướng {'tăng' if side == 'long' else 'giảm'} ({t_s:+d}/5), giao dịch thuận xu hướng")
+    if fb["mode"] != "off":
+        mx += 2
         zone = "vàng 0.5-0.618" if 0.5 <= r <= 0.65 else "0.382-0.786"
-        fz = 2 if 0.5 <= r <= 0.65 else 1
-        score += fz
-        why.append(f"Giá hồi {r * 100:.1f}% sóng {fp(aa['p'])} → {fp(bb['p'])}, nằm vùng Fibo {zone}")
+        pts = 2 if 0.5 <= r <= 0.65 else (1 if fb["min"] <= r <= fb["max"] else 0)
+        score += pts
+        if pts:
+            why.append(f"Giá hồi {r * 100:.1f}% sóng {fp(aa['p'])} → {fp(bb['p'])}, nằm vùng Fibo {zone}")
+    if F["candle"]["mode"] != "off":
+        mx += 1
+        if engulf or pin:
+            score += 1
+            why.append("Nến xác nhận: nhấn chìm " + ("tăng" if side == "long" else "giảm") if engulf
+                       else "Nến xác nhận: râu từ chối " + ("dưới" if side == "long" else "trên"))
+    if F["ema"]["mode"] != "off":
+        mx += 1
         touched = [k for k in (20, 50, 100, 200) if em[k][last] is not None and
                    min(abs(pb["p"] - em[k][last]), abs(cl - em[k][last])) <= 0.5 * a]
+        if F["ema"]["mode"] == "required" and not touched:
+            return None
         if touched:
             score += 1
-            why.append("Hợp lưu EMA" + "/".join(str(k) for k in touched) + " làm hỗ trợ" if side == "long"
-                       else "Hợp lưu EMA" + "/".join(str(k) for k in touched) + " làm kháng cự")
+            why.append("Hợp lưu EMA" + "/".join(str(k) for k in touched) + (" làm hỗ trợ" if side == "long" else " làm kháng cự"))
+    vp = None
+    if F["vp"]["mode"] != "off":
+        mx += 2
         vp = volume_profile(closed, max(0, aa["i"]), last)
+        near = []
         if vp:
             lvl = vp["val"] if side == "long" else vp["vah"]
             near = [nm for nm, x in (("POC", vp["poc"]), ("VAL" if side == "long" else "VAH", lvl))
                     if abs(pb["p"] - x) <= 0.6 * a or abs(cl - x) <= 0.6 * a]
-            if near:
-                score += 1
-                why.append("Hợp lưu Volume Profile: " + ", ".join(near))
-            if (side == "long" and cl > vp["poc"]) or (side == "short" and cl < vp["poc"]):
-                score += 1
-                why.append(f"Giá {'trên' if side == 'long' else 'dưới'} POC {fp(vp['poc'])} (vùng giá trị có lợi)")
-        if engulf:
+        if F["vp"]["mode"] == "required" and not near:
+            return None
+        if near:
             score += 1
-            why.append("Nến xác nhận: nhấn chìm " + ("tăng" if side == "long" else "giảm"))
-        elif pin:
+            why.append("Hợp lưu Volume Profile: " + ", ".join(near))
+        if vp and ((side == "long" and cl > vp["poc"]) or (side == "short" and cl < vp["poc"])):
             score += 1
-            why.append("Nến xác nhận: râu từ chối " + ("dưới" if side == "long" else "trên"))
+            why.append(f"Giá {'trên' if side == 'long' else 'dưới'} POC {fp(vp['poc'])} (vùng giá trị có lợi)")
+    if F["volume"]["mode"] != "off":
+        mx += 1
         vols = [c[5] for c in closed[-21:-1]]
-        if vols and sum(vols) > 0 and v >= 1.2 * (sum(vols) / len(vols)):
+        spike = bool(vols) and sum(vols) > 0 and v >= 1.2 * (sum(vols) / len(vols))
+        if F["volume"]["mode"] == "required" and not spike:
+            return None
+        if spike:
             score += 1
             why.append(f"Volume nến tín hiệu gấp {v / (sum(vols) / len(vols)):.1f} lần trung bình 20 nến")
+    if F["rr"]["mode"] != "off":
+        mx += 1
         if rr2 >= 2.5:
             score += 1
             why.append(f"Tỷ lệ lợi nhuận/rủi ro tốt (TP2 = {rr2:.1f}R)")
-        if score < min_score:
-            continue
-        sig = {"side": side, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk,
-               "rr1": rr1, "rr2": rr2, "score": score, "reasons": why, "trend": trend_label(t_s),
-               "fib": {"a": {"t": closed[aa["i"]][0], "p": aa["p"]}, "b": {"t": closed[bb["i"]][0], "p": bb["p"]}, "r": round(r, 3)},
-               "vp": vp, "candle_t": t, "anchor_t": closed[bb["i"]][0]}
-        if best is None or score > best["score"]:
-            best = sig
-    return best
+    if score * 10 < T["min_score"] * mx:                # điểm tối thiểu quy về thang 10, tự co theo số yếu tố đang bật
+        return None
+    return {"side": side, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk,
+            "rr1": rr1, "rr2": rr2, "score": score, "max_score": mx, "reasons": why, "trend": trend_label(t_s),
+            "fib": {"a": {"t": closed[aa["i"]][0], "p": aa["p"]}, "b": {"t": closed[bb["i"]][0], "p": bb["p"]}, "r": round(r, 3)},
+            "vp": vp, "candle_t": t, "anchor_t": closed[bb["i"]][0]}
 
 
 def track(tr, candles, expiry):
@@ -600,9 +650,13 @@ def pc(a, b):
     return (b - a) / a * 100
 
 
-def stars(score):
-    k = max(1, min(5, round(score / 2)))
+def stars(score, mx=10):
+    k = max(1, min(5, round(score / max(1, mx) * 5)))
     return "★" * k + "☆" * (5 - k)
+
+
+def tagname(name):
+    return "$" + esc(name)                      # dạng $XAUUSD để tìm kiếm trong Telegram
 
 
 def emas_text(snap):
@@ -615,31 +669,31 @@ def msg_cross(name, venue, tf, e, snap, trend):
         head = f"Giá đóng cửa {'vượt lên trên' if up else 'xuống dưới'} <b>EMA{e['n']}</b>"
         ev = snap.get(e["n"])
         extra = f"\n📐 EMA{e['n']}: <code>{fp(ev)}</code> (giá cách {pc(ev, snap['close']):+.2f}%)" if ev else ""
-        title = "GIÁ CẮT EMA"
+        title = f"GIÁ CẮT EMA{e['n']}"
     else:
         f_, s_ = e["f"], e["s"]
         nm = (" (golden cross)" if up else " (death cross)") if (f_, s_) == (50, 200) else ""
         head = f"<b>EMA{f_}</b> cắt {'lên' if up else 'xuống'} <b>EMA{s_}</b>{nm}"
         extra = ""
-        title = "EMA CẮT NHAU"
-    return (f"{'🟢' if up else '🔴'} <b>CẢNH BÁO {title}</b>\n"
-            f"<b>{esc(name)}</b> · {esc(venue)}\n{head}\n{LINE}\n"
-            f"⏱ Khung <b>{TF_LABEL.get(tf, tf)}</b> · nến đóng {vt(e['t'] + SEC[tf])}\n"
+        title = f"EMA{f_} CẮT EMA{s_}"
+    return (f"{'🟢' if up else '🔴'} <b>{tagname(name)}</b> · CẢNH BÁO {title}\n"
+            f"{esc(venue)} · khung <b>{TF_LABEL.get(tf, tf)}</b>\n{head}\n{LINE}\n"
+            f"🕒 Nến đóng {vt(e['t'] + SEC[tf])} (GMT+7)\n"
             f"💰 Giá đóng cửa: <code>{fp(snap['close'])}</code>{extra}\n"
             f"📊 {emas_text(snap)}\n📈 Xu hướng khung này: {esc(trend)}")
 
 
 def msg_new(tr, st):
     lg = tr["side"] == "long"
-    e = tr["entry"]
-    return (f"{'🟢' if lg else '🔴'} <b>LỆNH MỚI #{tr['id']} · {'LONG' if lg else 'SHORT'}</b>\n"
-            f"<b>{esc(tr['name'])}</b> · {esc(tr['venue'])}\n"
-            f"⏱ Khung <b>{TF_LABEL.get(tr['tf'], tr['tf'])}</b> · 🕒 {vt(tr['entry_t'] + SEC[tr['tf']])} (GMT+7)\n{LINE}\n"
+    e, mx = tr["entry"], tr.get("max_score", 10)
+    return (f"{'🟢' if lg else '🔴'} <b>{tagname(tr['name'])}</b> · LỆNH MỚI <b>#{tr['id']}</b> · <b>{'LONG' if lg else 'SHORT'}</b>\n"
+            f"{esc(tr['venue'])} · khung <b>{TF_LABEL.get(tr['tf'], tr['tf'])}</b>\n"
+            f"🕒 {vt(tr['entry_t'] + SEC[tr['tf']])} (GMT+7)\n{LINE}\n"
             f"📍 <b>Entry</b>  <code>{fp(e)}</code>\n"
             f"🛑 <b>SL</b>  <code>{fp(tr['sl'])}</code>  ({pc(e, tr['sl']):+.2f}%)\n"
             f"🎯 <b>TP1</b>  <code>{fp(tr['tp1'])}</code>  ({pc(e, tr['tp1']):+.2f}% · {tr['rr1']:.1f}R)\n"
             f"🎯 <b>TP2</b>  <code>{fp(tr['tp2'])}</code>  ({pc(e, tr['tp2']):+.2f}% · {tr['rr2']:.1f}R)\n{LINE}\n"
-            f"⭐ Độ tin cậy: {stars(tr['score'])} ({tr['score']}/{MAX_SCORE})\n"
+            f"⭐ Độ tin cậy: {stars(tr['score'], mx)} ({tr['score']}/{mx})\n"
             f"📈 Xu hướng: {esc(tr['trend'])}\n🧠 <b>Lý do vào lệnh</b>\n"
             + "\n".join("• " + esc(w) for w in tr["reasons"]) +
             f"\n{LINE}\n♻️ Quản lý: chốt 50% tại TP1 rồi dời SL về Entry; phần còn lại chốt tại TP2.\n"
@@ -648,11 +702,12 @@ def msg_new(tr, st):
 
 
 def head_line(tr):
-    return f"#{tr['id']} · {'LONG' if tr['side'] == 'long' else 'SHORT'} · <b>{esc(tr['name'])}</b> · {TF_LABEL.get(tr['tf'], tr['tf'])}"
+    return (f"<b>{tagname(tr['name'])}</b> · #{tr['id']} · {'LONG' if tr['side'] == 'long' else 'SHORT'} · "
+            f"khung {TF_LABEL.get(tr['tf'], tr['tf'])}")
 
 
 def msg_tp1(tr):
-    return (f"🎯 <b>ĐẠT TP1</b> · {head_line(tr)}\n{LINE}\n"
+    return (f"🎯 {head_line(tr)} · <b>ĐẠT TP1</b>\n{LINE}\n"
             f"Entry <code>{fp(tr['entry'])}</code> → TP1 <code>{fp(tr['tp1'])}</code> ({pc(tr['entry'], tr['tp1']):+.2f}%)\n"
             f"✅ Chốt 50% (+{0.5 * tr['rr1']:.2f}R), dời SL về Entry <code>{fp(tr['entry'])}</code>\n"
             f"🎯 Còn lại hướng tới TP2 <code>{fp(tr['tp2'])}</code>")
@@ -664,22 +719,59 @@ def msg_close(tr, st):
                    "EXPIRED": ("⌛", "HẾT HẠN THEO DÕI")}[res]
     hold = max(0, (tr["exit_t"] - tr["entry_t"]) / 3600)
     hs = f"{hold:.1f} giờ" if hold < 48 else f"{hold / 24:.1f} ngày"
-    return (f"{icon} <b>LỆNH ĐÃ ĐÓNG · {label}</b>\n{head_line(tr)}\n{LINE}\n"
+    return (f"{icon} {head_line(tr)} · <b>ĐÓNG LỆNH · {label}</b>\n{LINE}\n"
             f"📍 Entry <code>{fp(tr['entry'])}</code> → thoát <code>{fp(tr['exit_price'])}</code>\n"
             f"💵 Kết quả: <b>{tr['r']:+.2f}R</b> ({pc(tr['entry'], tr['exit_price']) * (1 if tr['side'] == 'long' else -1):+.2f}% giá)\n"
             f"🕒 Vào {vt(tr['entry_t'] + SEC[tr['tf']])} · thoát {vt(tr['exit_t'])} · giữ ~{hs}\n{LINE}\n"
             f"📊 Tổng hợp: {st['total']} lệnh · đang mở {st['open']} · thắng {st['win']} · thua {st['loss']} · hoà {st['be']} · <b>{st['r']:+.2f}R</b>")
 
 
-def send_telegram(text):
+OUTBOX = []                                     # tin chưa gửi được, lưu vào state để lượt sau gửi lại
+
+
+def _tg_request(text, html):
+    body = {"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}
+    if html:
+        body["parse_mode"] = "HTML"
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)
+
+
+def send_telegram(text, ts=None):
+    """Gửi có thử lại (429, lỗi mạng, lỗi định dạng HTML). Thất bại tạm thời thì xếp vào OUTBOX."""
     if not TG_TOKEN or not TG_CHAT:
         print("[chưa cấu hình Telegram]\n" + text + "\n")
-        return
-    body = json.dumps({"chat_id": TG_CHAT, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}).encode()
-    try:
-        get_json(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", {"Content-Type": "application/json"}, body)
-    except Exception as e:  # noqa: BLE001
-        print("Telegram lỗi:", e, file=sys.stderr)
+        return True
+    html, permanent = True, False
+    for attempt in range(4):
+        try:
+            _tg_request(text, html)
+            time.sleep(0.5)                     # tránh vượt giới hạn tốc độ của Telegram
+            return True
+        except urllib.error.HTTPError as e:
+            try:
+                info = json.loads(e.read().decode())
+            except Exception:  # noqa: BLE001
+                info = {}
+            desc = str(info.get("description", ""))
+            if e.code == 429:
+                time.sleep(min(30, int((info.get("parameters") or {}).get("retry_after", 5)) + 1))
+                continue
+            if e.code == 400 and html and "parse" in desc.lower():
+                text, html = re.sub(r"<[^>]+>", "", text), False      # lỗi định dạng: gửi lại dạng văn bản thường
+                continue
+            print(f"Telegram lỗi {e.code}: {desc}", file=sys.stderr)
+            if e.code in (400, 401, 403, 404):
+                permanent = True                # sai token / chat ID / bot bị chặn: gửi lại cũng vô ích
+                break
+        except Exception as e:  # noqa: BLE001
+            print("Telegram lỗi mạng:", e, file=sys.stderr)
+        time.sleep(2 * (attempt + 1))
+    if not permanent:
+        OUTBOX.append({"text": text, "ts": ts or int(time.time())})
+    return False
 
 
 # ====================================================================
@@ -770,15 +862,19 @@ def run_signals(items):
     state_path = os.path.join(OUT, "alerts_fast.json")
     trades_path = os.path.join(OUT, "trades.json")
     state = load_json(state_path, {})
-    seen, sigseen, ev_state = set(state.get("seen", [])), set(state.get("sig", [])), state.get("eval", {})
+    seen, sigseen, ev_state = set(state.get("seen", [])), set(state.get("sig", [])), dict(state.get("eval", {}))
     doc = load_json(trades_path, {"seq": 0, "trades": []})
     trades = doc["trades"]
+    before = json.dumps(trades, sort_keys=True)
     tcfg = CFG["trade"]
     min_price_sec = SEC.get(CFG.get("price_min_tf", "15m"), 900)
+    # gửi lại các tin còn tồn từ lượt trước (bỏ tin quá 6 giờ)
+    pending, OUTBOX[:] = [m for m in state.get("outbox", []) if now - m["ts"] <= 21600], []
+    for m in pending:
+        send_telegram(m["text"], m["ts"])
     uniq = {}
     for it in items:                                    # cùng một mã trên nhiều sàn: chỉ quét một nguồn
         uniq.setdefault(sym_key(it), it)
-    changed = False
     for sk, it in uniq.items():
         name, venue = display(it)
         tfs = list(dict.fromkeys(list(CFG["tfs"]) + (list(tcfg["tfs"]) if tcfg.get("on") else [])))
@@ -795,14 +891,11 @@ def run_signals(items):
                 print(f"lỗi  {k}: {e}", file=sys.stderr)
                 continue
             candles = sorted({c[0]: c for c in raw}.values())
-            ev_state[k], changed = bd, True
+            ev_state[k] = bd
             # ---- theo dõi lệnh đang mở ----
             for tr in open_tr:
                 for kind, price, t in track(tr, candles, tcfg.get("expiry_candles", 80)):
-                    if kind == "tp1":
-                        send_telegram(msg_tp1(tr))
-                    else:
-                        send_telegram(msg_close(tr, stats(trades)))
+                    send_telegram(msg_tp1(tr) if kind == "tp1" else msg_close(tr, stats(trades)))
             closed = candles[:-1]
             if len(closed) < 30:
                 continue
@@ -812,7 +905,7 @@ def run_signals(items):
             if tf in CFG["tfs"]:
                 trend = trend_label(trend_score(closes, em, zigzag(closed))) if len(closed) >= 60 else "chưa đủ dữ liệu"
                 for e in ema_events(closed, em, tf, SEC[tf] >= min_price_sec and bool(CFG["price_emas"])):
-                    if e["kind"] == "ema" and f"{e['f']}/{e['s']}" not in [f"{a}/{b}" for a, b in PAIRS]:
+                    if e["kind"] == "ema" and (e["f"], e["s"]) not in PAIRS:
                         continue
                     sk_ = f"{sk}|{tf}|{e['tag']}|{e['dir']}|{e['t']}"
                     if sk_ in seen:
@@ -820,72 +913,51 @@ def run_signals(items):
                     seen.add(sk_)
                     if e["t"] >= now - 3 * SEC[tf]:
                         send_telegram(msg_cross(name, venue, tf, e, snapshot(closed, em, e["i"]), trend))
-            # ---- tín hiệu lệnh mới ----
+            # ---- tín hiệu lệnh mới (xét nến đóng cuối và nến liền trước, phòng khi lượt quét bị trễ) ----
             still_open = any(t["status"] != "closed" and t["sym_key"] == sk and t["tf"] == tf for t in trades)
             if tcfg.get("on") and tf in tcfg["tfs"] and not still_open:
-                sig = analyze(closed, tcfg.get("min_score", 6))
-                if sig:
+                for cut in (0, 1):
+                    sig = analyze(closed[:len(closed) - cut], tcfg)
+                    if not sig:
+                        continue
                     kd = f"{sk}|{tf}|{sig['side']}|{sig['anchor_t']}"
-                    if kd not in sigseen:
-                        sigseen.add(kd)
-                        tr = {"sym_key": sk, "key": item_key(it), "name": name, "venue": venue, "tf": tf,
-                              "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"], "tp1": sig["tp1"], "tp2": sig["tp2"],
-                              "rr1": sig["rr1"], "rr2": sig["rr2"], "risk": sig["risk"], "score": sig["score"],
-                              "max_score": MAX_SCORE, "reasons": sig["reasons"], "trend": sig["trend"], "fib": sig["fib"],
-                              "vp": sig["vp"], "entry_t": sig["candle_t"], "created": int(now), "status": "open",
-                              "result": None, "r": None}
-                        track(tr, candles, tcfg.get("expiry_candles", 80))
-                        if tr["status"] == "closed":
-                            print(f"bỏ qua tín hiệu {k}: giá đã chạm mức trước khi báo")
-                        else:
-                            doc["seq"] += 1
-                            tr["id"] = f"{doc['seq']:04d}"
-                            trades.append(tr)
-                            send_telegram(msg_new(tr, stats(trades)))
+                    if kd in sigseen:
+                        continue
+                    sigseen.add(kd)
+                    tr = {"sym_key": sk, "key": item_key(it), "name": name, "venue": venue, "tf": tf,
+                          "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"], "tp1": sig["tp1"], "tp2": sig["tp2"],
+                          "rr1": sig["rr1"], "rr2": sig["rr2"], "risk": sig["risk"], "score": sig["score"],
+                          "max_score": sig["max_score"], "reasons": sig["reasons"], "trend": sig["trend"], "fib": sig["fib"],
+                          "vp": sig["vp"], "entry_t": sig["candle_t"], "created": int(now), "status": "open",
+                          "result": None, "r": None}
+                    track(tr, candles, tcfg.get("expiry_candles", 80))
+                    if tr["status"] != "open":
+                        print(f"bỏ qua tín hiệu {k}: giá đã chạm mức trước khi báo")
+                        break
+                    doc["seq"] += 1
+                    tr["id"] = f"{doc['seq']:04d}"
+                    trades.append(tr)
+                    send_telegram(msg_new(tr, stats(trades)))
+                    break
             time.sleep(0.2)
     # giữ file gọn: lệnh mở + 200 lệnh đóng gần nhất
     closed_tr = sorted([t for t in trades if t["status"] == "closed"], key=lambda t: t.get("closed_at", 0))[-200:]
-    doc["trades"] = [t for t in trades if t["status"] != "closed"] + closed_tr
-    doc["trades"].sort(key=lambda t: t["id"])
-    doc["updated"] = datetime.now(timezone.utc).isoformat()
-    doc["stats"] = stats(doc["trades"])
-    save_json(trades_path, doc)
-    save_json(state_path, {"seen": list(seen)[-1500:], "sig": list(sigseen)[-500:], "eval": ev_state})
-    print(f"xong: {len(uniq)} mã, {doc['stats']}")
-
-
-def run_demo():
-    """Gửi vài tin mẫu để xem giao diện cảnh báo mới."""
-    now = int(time.time())
-    t0 = now - now % 3600 - 3600
-    tr = {"id": "0007", "sym_key": "crypto:BTCUSDT", "name": "BTCUSDT", "venue": "Binance Futures", "tf": "1h", "side": "long",
-          "entry": 60226.0, "sl": 59640.5, "tp1": 61050.0, "tp2": 61820.0, "rr1": 1.41, "rr2": 2.72, "risk": 585.5,
-          "score": 8, "trend": "Tăng mạnh (+4/5)", "entry_t": t0, "status": "open",
-          "reasons": ["Xu hướng tăng (+4/5), giao dịch thuận xu hướng",
-                      "Giá hồi 57.3% sóng 58,120 → 61,050, nằm vùng Fibo vàng 0.5-0.618",
-                      "Hợp lưu EMA50/200 làm hỗ trợ", "Hợp lưu Volume Profile: POC, VAL",
-                      "Nến xác nhận: nhấn chìm tăng", "Volume nến tín hiệu gấp 1.6 lần trung bình 20 nến"]}
-    st = {"total": 7, "open": 2, "win": 3, "loss": 1, "be": 1, "r": 4.62}
-    send_telegram("🧪 <b>TIN MẪU</b> (chỉ để xem giao diện, không phải tín hiệu thật)")
-    send_telegram(msg_new(tr, st))
-    tr["status"] = "tp1"
-    send_telegram(msg_tp1(tr))
-    tr.update(status="closed", result="TP2", exit_price=tr["tp2"], exit_t=t0 + 7 * 3600, r=2.07)
-    send_telegram(msg_close(tr, {**st, "open": 1, "win": 4, "total": 7, "r": 6.69}))
-    snap = {"close": 60226.0, 10: 60310.0, 20: 60280.0, 50: 60100.0, 100: 59850.0, 200: 59000.0}
-    send_telegram(msg_cross("BTCUSDT", "Binance Spot", "1h", {"kind": "price", "n": 10, "dir": "down", "t": t0}, snap, "Tăng (+3/5)"))
-    send_telegram(msg_cross("BTCUSDT", "Binance Spot", "4h", {"kind": "ema", "f": 50, "s": 200, "dir": "up", "t": t0}, snap, "Tăng mạnh (+4/5)"))
+    doc["trades"] = sorted([t for t in trades if t["status"] != "closed"] + closed_tr, key=lambda t: t["id"])
+    if json.dumps(doc["trades"], sort_keys=True) != before:          # chỉ ghi khi lệnh thay đổi, tránh commit thừa
+        doc["updated"] = datetime.now(timezone.utc).isoformat()
+        doc["stats"] = stats(doc["trades"])
+        save_json(trades_path, doc)
+    new_state = {"seen": list(seen)[-1500:], "sig": list(sigseen)[-500:], "eval": ev_state, "outbox": OUTBOX[-50:]}
+    if new_state != state:
+        save_json(state_path, new_state)
+    print(f"xong: {len(uniq)} mã, tồn tin chưa gửi: {len(OUTBOX)}, {stats(doc['trades'])}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["data", "signals"], default="signals")
     ap.add_argument("--cats", default="")
-    ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
-    if args.demo:
-        run_demo()
-        return
     cats = {c.strip() for c in args.cats.split(",") if c.strip()}
     items = [it for it in load_json(os.path.join(ROOT, "watchlist.json"), []) if not cats or it["cat"] in cats]
     if not items:

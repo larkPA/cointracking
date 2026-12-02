@@ -3,5 +3,21 @@
   "price_emas": [10, 200],
   "price_min_tf": "15m",
   "tfs": ["15m", "1h", "4h", "1d", "1w", "1M"],
-  "trade": {"on": true, "tfs": ["15m", "1h", "4h", "1d"], "min_score": 6, "expiry_candles": 80}
+  "trade": {
+    "on": true,
+    "tfs": ["15m", "1h", "4h", "1d"],
+    "min_score": 6,
+    "expiry_candles": 80,
+    "sl_atr": 0.3,
+    "tp2_ext": 0.618,
+    "filters": {
+      "trend": {"mode": "required", "min": 2},
+      "fib": {"mode": "required", "min": 0.3, "max": 0.8},
+      "candle": {"mode": "required"},
+      "ema": {"mode": "score"},
+      "vp": {"mode": "score"},
+      "volume": {"mode": "score"},
+      "rr": {"mode": "required", "min": 1.0}
+    }
+  }
 }
